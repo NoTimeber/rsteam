@@ -1,0 +1,76 @@
+# 构建 Windows 的 steam-tools.exe。
+#
+# - 推 v* 标签时触发:构建后把 exe 放到同名的 Release(预发布)里。标签要和 Cargo.toml 的版本一致,
+#   如 0.1.0 对应 v0.1.0。
+# - 推到 main 分支,或在 Actions 页面手动跑时也构建,exe 只留在那次运行的 Artifacts 里,不发布。
+name: 构建 exe
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exe-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+      # C 运行库编进 exe,没装 VC++ 运行库的电脑也能打开
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 核对标签和版本
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::标签是 $GITHUB_REF_NAME,Cargo.toml 的版本是 $version,应该用 v$version"
+            exit 1
+          fi
+
+      - name: 安装 Rust
+        run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+
+      - name: 构建
+        run: cargo build --release --locked -p steam-tools
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: steam-tools
+          path: target/release/steam-tools.exe
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: steam-tools
+
+      # 在网页上新建 Release 时标签也会触发这里,那时 Release 已经有了,只补上 exe
+      - name: 放到 Release
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+              --title "Steam 工具台 $GITHUB_REF_NAME" \
+              --notes "Windows 桌面版,下载 steam-tools.exe 直接运行。账号数据保存在 exe 旁边的 data 和 secrets 文件夹,不要发给别人。"
+          gh release upload "$GITHUB_REF_NAME" steam-tools.exe --clobber

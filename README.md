@@ -16,6 +16,8 @@ cargo run -p steam --example probe   # 匿名连一次 Steam
 
 编译需要 Rust 和 Visual Studio 生成工具(C++)。
 
+发版:改好 `Cargo.toml` 里的版本,推对应的标签(如 `v0.1.0`),GitHub Actions 会构建 exe 并放到 Release 里。
+
 `crates/steam/tests/vectors.json` 是用网页版依赖的 GC 库编码的假数据,用来核对 Rust 这边编码、解码是否一致;重新生成:
 
 ```powershell
@@ -27,3 +29,7 @@ node crates/steam/tests/gen-vectors.cjs ../steam-tools crates/steam/tests/vector
 ```powershell
 node crates/steam/data/gen-market-names.mjs ../steam-tools crates/steam/data/market-names.tsv.gz
 ```
+
+## 许可证
+
+[MIT](LICENSE)。`crates/steam/data` 里的第三方数据按各自的许可证。
