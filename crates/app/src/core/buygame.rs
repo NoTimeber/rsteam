@@ -1,5 +1,5 @@
 //! 买游戏:查 subid、买之前按各账号的区域查价、逐个账号购买。
-//! 真实购买只由界面上点了确认才开始,每个账号最多付一次款。
+//! 只由界面上点了确认才开始,每个账号最多付一次款。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,8 +31,6 @@ pub struct Region {
 pub enum State {
     Queued,
     Running,
-    /// 试运行通过
-    Verified,
     Bought,
     /// 没买成,没有扣款
     Failed(String),
@@ -91,15 +89,15 @@ impl Core {
         });
     }
 
-    /// 每个账号(名字、同意的总价)买这些游戏,同时最多 `threads` 个。总价是 `None` 的只试运行,不扣款。
-    pub fn buy_games(&mut self, accounts: Vec<(String, Option<i64>)>, ids: Vec<u32>, threads: usize) {
+    /// 每个账号(名字、同意的总价)买这些游戏,同时最多 `threads` 个。真的扣款,先要用户点过确认。
+    pub fn buy_games(&mut self, accounts: Vec<(String, i64)>, ids: Vec<u32>, threads: usize) {
         let ids: Arc<[u32]> = ids.into();
         let items = accounts.into_iter().map(|(name, approved)| (name, approved, Arc::clone(&ids))).collect();
         self.for_each_work(
             "买游戏",
             items,
             threads,
-            async |shared, (name, approved, ids): (String, Option<i64>, Arc<[u32]>)| {
+            async |shared, (name, approved, ids): (String, i64, Arc<[u32]>)| {
                 shared.progress(&name, Progress::new(State::Running));
                 let progress = shared.buy(&name, approved, &ids).await;
                 shared.progress(&name, progress);
@@ -196,13 +194,11 @@ impl Shared {
         Ok(total)
     }
 
-    async fn buy(&self, name: &str, approved: Option<i64>, ids: &[u32]) -> Progress {
-        if approved.is_some() {
-            match self.store().has_unsure_payment(Paying::Game, name) {
-                Ok(false) => {}
-                Ok(true) => return failed("上次付款的结果还没核实"),
-                Err(error) => return failed(format!("读不出有没有待核实的付款：{error}")),
-            }
+    async fn buy(&self, name: &str, approved: i64, ids: &[u32]) -> Progress {
+        match self.store().has_unsure_payment(Paying::Game, name) {
+            Ok(false) => {}
+            Ok(true) => return failed("上次付款的结果还没核实"),
+            Err(error) => return failed(format!("读不出有没有待核实的付款：{error}")),
         }
         let (checkout, token) = match self.sign_in(name).await {
             Ok(ready) => ready,
@@ -215,13 +211,9 @@ impl Shared {
             Err(error) => return failed(error),
         };
         let (total, transaction) = (Some(prepared.total), prepared.transaction.clone());
-        let state = if approved.is_none() {
-            State::Verified
-        } else {
-            // 先记下交易号,万一中途出事也能对账
-            self.log(Level::Info, format!("{name}：核对无误，开始付款，交易号 {transaction}"));
-            self.pay_once(name, &transaction, checkout.pay(prepared)).await
-        };
+        // 先记下交易号,万一中途出事也能对账
+        self.log(Level::Info, format!("{name}：核对无误，开始付款，交易号 {transaction}"));
+        let state = self.pay_once(name, &transaction, checkout.pay(prepared)).await;
         Progress { state, total, transaction }
     }
 
@@ -344,10 +336,10 @@ mod tests {
             assert_eq!(core.unsure_payments().unwrap().len(), kept);
         }
         assert_eq!(core.unsure_payments().unwrap()[0].reason, "超时");
-        let again = runtime.block_on(shared.buy("fake", Some(1), &[10]));
+        let again = runtime.block_on(shared.buy("fake", 1, &[10]));
         assert_eq!(again.state, State::Failed("上次付款的结果还没核实".into()));
         core.forget_payment("9001").unwrap();
-        let again = runtime.block_on(shared.buy("fake", Some(1), &[10]));
+        let again = runtime.block_on(shared.buy("fake", 1, &[10]));
         assert!(!matches!(again.state, State::Failed(reason) if reason.contains("核实")));
 
         // 记不下来就不付款
@@ -363,7 +355,7 @@ mod tests {
         let account = NewAccount { name: "Fake".into(), password: "x".into(), shared_secret: String::new() };
         store.import_accounts(&[account], "test").unwrap();
         let mut core = Core::new(store);
-        core.buy_games(vec![("Fake".into(), Some(1))], vec![10], 1);
+        core.buy_games(vec![("Fake".into(), 1)], vec![10], 1);
         let (started, mut states) = (Instant::now(), Vec::new());
         while states.len() < 2 && started.elapsed() < Duration::from_secs(20) {
             for event in core.drain() {

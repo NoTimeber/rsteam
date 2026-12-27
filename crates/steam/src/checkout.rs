@@ -56,8 +56,8 @@ pub struct Order<'a> {
     pub country: &'a str,
     /// 钱包币种编号;不知道是 0
     pub currency: i64,
-    /// 用户同意的总价(分);最终价比它高就不付款。`None` 是试运行,不核对价格
-    pub approved: Option<i64>,
+    /// 用户同意的总价(分);最终价比它高就不付款
+    pub approved: i64,
 }
 
 /// 建好、核对过、还没付款的交易。
@@ -192,7 +192,6 @@ fn check_price(reply: &Value, order: &Order<'_>) -> Result<i64, String> {
     let (goods, tax) = (base - part("discount"), part("tax"));
     let extra = part("shipping") + part("importfee");
     let total = goods + tax + extra;
-    let Some(approved) = order.approved else { return Ok(total) };
     let plain = |cents: i64| format!("{:.2}", cents as f64 / 100.0);
     let currency = part("currencycode");
     if currency != 0 && order.currency != 0 && currency != order.currency {
@@ -201,8 +200,8 @@ fn check_price(reply: &Value, order: &Order<'_>) -> Result<i64, String> {
     if goods < 0 || tax < 0 || extra != 0 {
         return Err("最终价里有看不懂的费用".to_owned());
     }
-    if goods > approved {
-        return Err(format!("最终价 {} 比确认时的 {} 高", plain(goods), plain(approved)));
+    if goods > order.approved {
+        return Err(format!("最终价 {} 比确认时的 {} 高", plain(goods), plain(order.approved)));
     }
     if tax * 100 > goods * TAX_MAX_PERCENT {
         return Err(format!("另加的税有 {}，太多了", plain(tax)));
@@ -648,12 +647,12 @@ mod tests {
             seen.iter().find(|text| text.lines().next().unwrap().contains(path)).unwrap().clone()
         }
 
-        async fn prepare(&self, approved: Option<i64>) -> Result<Prepared, String> {
+        async fn prepare(&self, approved: i64) -> Result<Prepared, String> {
             self.checkout.prepare("TOKEN", &order(approved)).await
         }
     }
 
-    fn order(approved: Option<i64>) -> Order<'static> {
+    fn order(approved: i64) -> Order<'static> {
         Order { packages: &[10], country: "US", currency: 1, approved }
     }
 
@@ -661,7 +660,7 @@ mod tests {
     async fn prepares_without_paying() {
         let mut steam = steam(&[]).await;
         assert_eq!(steam.checkout.token().await.unwrap(), "TOKEN");
-        let prepared = steam.prepare(None).await.unwrap();
+        let prepared = steam.prepare(1499).await.unwrap();
         assert_eq!((prepared.transaction.as_str(), prepared.total), ("9001", 1499));
         assert_eq!(steam.count("finalizetransaction"), 0);
 
@@ -737,7 +736,7 @@ mod tests {
         steam.checkout.sites =
             Sites { store: format!("{base}/s"), api: format!("{base}/a"), checkout: format!("{base}/c") };
         let token = steam.checkout.token().await.unwrap();
-        let order = Order { packages: &[10, 20], country: "CN", currency: 23, approved: Some(1499) };
+        let order = Order { packages: &[10, 20], country: "CN", currency: 23, approved: 1499 };
         let prepared = steam.checkout.prepare(&token, &order).await.unwrap();
         assert_eq!(steam.checkout.pay(prepared).await, Paid::Done);
 
@@ -794,7 +793,7 @@ mod tests {
             vec![ok(&json!({"success": 22})), String::new(), ok(&json!({"success": 1, "purchaseresultdetail": 0}))],
         )])
         .await;
-        let prepared = steam.prepare(Some(1499)).await.unwrap();
+        let prepared = steam.prepare(1499).await.unwrap();
         assert_eq!(steam.checkout.pay(prepared).await, Paid::Done, "中间断一次不算完");
         assert_eq!((steam.count("finalizetransaction"), steam.count("transactionstatus")), (1, 3));
         assert!(steam.request("finalizetransaction").contains("transid=9001"));
@@ -811,13 +810,13 @@ mod tests {
             (ok(&json!({"success": 22})), "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".to_owned()),
         ] {
             let steam = steam(&[("finalizetransaction", vec![finalize]), ("transactionstatus", vec![status])]).await;
-            let prepared = steam.prepare(Some(1499)).await.unwrap();
+            let prepared = steam.prepare(1499).await.unwrap();
             assert!(matches!(steam.checkout.pay(prepared).await, Paid::Unsure(_)));
             assert_eq!((steam.count("finalizetransaction"), steam.count("transactionstatus")), (1, POLLS));
         }
         // 付款的回复丢了,但查到买成了
         let steam = steam(&[("finalizetransaction", vec![String::new()])]).await;
-        let prepared = steam.prepare(Some(1499)).await.unwrap();
+        let prepared = steam.prepare(1499).await.unwrap();
         assert_eq!(steam.checkout.pay(prepared).await, Paid::Done);
         assert_eq!(steam.checkout.check("9001").await, Paid::Done);
         assert_eq!(steam.count("finalizetransaction"), 1);
@@ -827,7 +826,7 @@ mod tests {
     async fn refusals_are_explained() {
         let owned = vec![ok(&json!({"success": 2, "purchaseresultdetail": 9}))];
         let one = steam(&[("transactionstatus", owned.clone())]).await;
-        let prepared = one.prepare(Some(1499)).await.unwrap();
+        let prepared = one.prepare(1499).await.unwrap();
         assert_eq!(one.checkout.pay(prepared).await, Paid::Failed("已拥有该商品（代码 9）".into()));
 
         let poor = json!({"subtotal": {"amount_in_cents": 1999, "formatted_amount": "$19.99"}, "wallet_balance": {"amount_in_cents": 100}});
@@ -840,13 +839,13 @@ mod tests {
             ("getfinalprice", vec![ok(&json!({"success": 8}))], "没查到最终价"),
         ] {
             let steam = steam(&[(path, reply)]).await;
-            let error = steam.prepare(Some(1999)).await.unwrap_err();
+            let error = steam.prepare(1999).await.unwrap_err();
             assert!(error.contains(reason), "{path}: {error}");
             assert_eq!(steam.count("finalizetransaction"), 0);
         }
         // 余额查不到不拦
         let steam = steam(&[("ValidateCart", vec![String::new()])]).await;
-        assert!(steam.prepare(None).await.is_ok());
+        assert!(steam.prepare(1499).await.is_ok());
     }
 
     #[test]
@@ -864,15 +863,14 @@ mod tests {
     fn the_final_price_must_be_what_was_approved() {
         let check = |price: Value, approved| check_price(&price, &order(approved));
         let price = |base: i64, tax: i64| json!({"base": base, "discount": 0, "tax": tax, "currencycode": 1});
-        assert_eq!(check(price(1499, 0), Some(1499)), Ok(1499));
-        assert_eq!(check(price(999, 0), Some(1499)), Ok(999), "便宜了可以买");
-        assert_eq!(check(price(1499, 120), Some(1499)), Ok(1619), "美国另加税");
-        assert!(check(price(1500, 0), Some(1499)).unwrap_err().contains("15.00"));
-        assert!(check(price(1499, 900), Some(1499)).is_err());
-        assert!(check(json!({"base": 1499, "currencycode": 23}), Some(1499)).is_err());
-        assert!(check(json!({"base": 1499, "importfee": 5}), Some(1499)).is_err());
-        assert!(check(json!({}), Some(1499)).is_err());
-        assert_eq!(check(price(5000, 0), None), Ok(5000), "试运行只报价格");
+        assert_eq!(check(price(1499, 0), 1499), Ok(1499));
+        assert_eq!(check(price(999, 0), 1499), Ok(999), "便宜了可以买");
+        assert_eq!(check(price(1499, 120), 1499), Ok(1619), "美国另加税");
+        assert!(check(price(1500, 0), 1499).unwrap_err().contains("15.00"));
+        assert!(check(price(1499, 900), 1499).is_err());
+        assert!(check(json!({"base": 1499, "currencycode": 23}), 1499).is_err());
+        assert!(check(json!({"base": 1499, "importfee": 5}), 1499).is_err());
+        assert!(check(json!({}), 1499).is_err());
     }
 
     #[tokio::test]
@@ -881,7 +879,7 @@ mod tests {
         let token = ok(&json!({"data": {"webapi_token": "T"}}));
         let mut one = steam(&[("ajaxgetasyncconfig", vec![first.to_owned(), token])]).await;
         assert_eq!(one.checkout.token().await.unwrap(), "T");
-        one.prepare(None).await.unwrap();
+        one.prepare(1499).await.unwrap();
         assert!(one.request("inittransaction").contains("browserid=77"));
 
         let away = "HTTP/1.1 302 Found\r\nLocation: https://example.com/\r\nContent-Length: 0\r\n\r\n";
@@ -899,7 +897,7 @@ mod tests {
         fresh.put_cookie("sessionid=sid-2");
         let (checkout, token) = old.checkout.sign_in(async |_| Some(fresh)).await.unwrap();
         assert_eq!(token, "TOKEN");
-        let prepared = checkout.prepare(&token, &order(Some(1499))).await.unwrap();
+        let prepared = checkout.prepare(&token, &order(1499)).await.unwrap();
         assert_eq!(checkout.pay(prepared).await, Paid::Done);
         assert_eq!(old.seen.lock().unwrap().len(), 1, "旧登录只问过一次令牌");
         let count = |path: &str| seen.lock().unwrap().iter().filter(|text| text.contains(path)).count();

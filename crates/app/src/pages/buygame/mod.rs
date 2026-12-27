@@ -1,5 +1,5 @@
-//! 买游戏:选账号、按 subid 加游戏,用钱包余额买给账号自己;可以先试运行。右边是最近一次的逐账号结果。
-//! 真实购买要先按各账号的区域查价、点确认;付款后没等到结果的账号核实之前不会再买。
+//! 买游戏:选账号、按 subid 加游戏,用钱包余额买给账号自己。右边是最近一次的逐账号结果。
+//! 购买要先按各账号的区域查价、点确认;付款后没等到结果的账号核实之前不会再买。
 
 use cpui::{Align, IconName, TableColumn, Ui};
 use steam::checkout::{Package, Paid};
@@ -61,7 +61,6 @@ struct Line {
 
 /// 最近一次购买。
 struct Task {
-    dry_run: bool,
     threads: usize,
     lines: Vec<Line>,
 }
@@ -82,7 +81,7 @@ impl Task {
     /// 成功、失败、待核实各几个。
     fn tally(&self) -> [usize; 3] {
         [
-            self.count(|state| matches!(state, State::Bought | State::Verified)),
+            self.count(|state| matches!(state, State::Bought)),
             self.count(|state| matches!(state, State::Failed(_))),
             self.count(|state| matches!(state, State::Unsure(_))),
         ]
@@ -90,14 +89,9 @@ impl Task {
 
     fn summary(&self) -> String {
         let [good, bad, unsure] = self.tally();
-        let kind = if self.dry_run { "试运行" } else { "真实购买" };
         let state = if self.running() { "进行中" } else { "已完成" };
-        let mut text = format!(
-            "{kind} · {state} · {} 线程 · {}/{} · 成功 {good} 失败 {bad}",
-            self.threads,
-            self.done(),
-            self.lines.len()
-        );
+        let mut text =
+            format!("{state} · {} 线程 · {}/{} · 成功 {good} 失败 {bad}", self.threads, self.done(), self.lines.len());
         if unsure > 0 {
             text.push_str(&format!(" 待核实 {unsure}"));
         }
@@ -123,7 +117,7 @@ struct Plan {
     /// 没核实上次结果、这次不买的
     held: Vec<String>,
     /// 查好价之后能买的:账号名、同意的总价
-    accounts: Vec<(String, Option<i64>)>,
+    accounts: Vec<(String, i64)>,
     text: String,
 }
 
@@ -135,7 +129,6 @@ pub struct BuyGamePage {
     /// 价格是按哪个账号查的
     priced_for: String,
     threads: usize,
-    dry_run: bool,
     /// 查价查到第几次了
     run: u64,
     plan: Option<Plan>,
@@ -154,7 +147,6 @@ impl Default for BuyGamePage {
             games: Vec::new(),
             priced_for: String::new(),
             threads: 3,
-            dry_run: false,
             run: 0,
             plan: None,
             ask: false,
@@ -259,7 +251,7 @@ impl BuyGamePage {
         let Some(mut plan) = self.plan.take_if(|plan| plan.run == run) else { return };
         for (region, result) in prices {
             if let Ok(total) = result {
-                plan.accounts.extend(region.names.iter().map(|name| (name.clone(), Some(*total))));
+                plan.accounts.extend(region.names.iter().map(|name| (name.clone(), *total)));
             }
         }
         if plan.accounts.is_empty() {
@@ -288,18 +280,14 @@ impl BuyGamePage {
                 let (key, reason) = (key.to_owned(), reason.clone());
                 self.holds.push(Hold { key, name, transaction, reason, checking: false });
             }
-            State::Queued | State::Running | State::Verified => {}
+            State::Queued | State::Running => {}
         }
         line.progress = progress;
         if task.running() {
             return;
         }
         let [good, bad, unsure] = task.tally();
-        let mut text = if task.dry_run {
-            format!("试运行完成：{good} 个账号验证通过，{bad} 个失败")
-        } else {
-            format!("购买完成：成功 {good}，失败 {bad}")
-        };
+        let mut text = format!("购买完成：成功 {good}，失败 {bad}");
         if unsure > 0 {
             text.push_str(&format!("，待核实 {unsure}"));
         }
@@ -369,10 +357,6 @@ impl BuyGamePage {
         self.problem.clear();
         let ready: Vec<&Game> = self.games.iter().filter(|game| game.ready()).collect();
         let ids: Vec<u32> = ready.iter().map(|game| game.id).collect();
-        if self.dry_run {
-            let accounts = picked.iter().map(|seat| (seat.name.clone(), None)).collect();
-            return self.run(cx, accounts, ids);
-        }
         let games = ready.iter().filter_map(|game| Some(game.found.as_ref()?.as_ref().ok()?.name.clone())).collect();
         let is_held = |seat: &&Seat| self.holds.iter().any(|hold| hold.key == seat.key);
         let (held, free): (Vec<&Seat>, Vec<&Seat>) = picked.iter().partition(is_held);
@@ -386,16 +370,14 @@ impl BuyGamePage {
         self.plan = Some(Plan { run: self.run, ids, games, held, accounts: Vec::new(), text: String::new() });
     }
 
-    fn run(&mut self, cx: &mut Cx<'_>, accounts: Vec<(String, Option<i64>)>, ids: Vec<u32>) {
-        let dry_run = accounts.iter().all(|(_, approved)| approved.is_none());
-        let line = |(name, _): &(String, Option<i64>)| {
+    fn run(&mut self, cx: &mut Cx<'_>, accounts: Vec<(String, i64)>, ids: Vec<u32>) {
+        let line = |(name, _): &(String, i64)| {
             let key = account_key(name);
             let currency = cx.data.rows.iter().find(|row| row.key == key).and_then(|row| row.currency);
             Line { key, name: name.clone(), currency, progress: Progress::new(State::Queued) }
         };
-        self.task = Some(Task { dry_run, threads: self.threads, lines: accounts.iter().map(line).collect() });
-        let kind = if dry_run { "试运行" } else { "购买" };
-        let text = format!("开始{kind}：{} 个账号 × {} 款游戏（{} 线程）", accounts.len(), ids.len(), self.threads);
+        self.task = Some(Task { threads: self.threads, lines: accounts.iter().map(line).collect() });
+        let text = format!("开始购买：{} 个账号 × {} 款游戏（{} 线程）", accounts.len(), ids.len(), self.threads);
         cx.log.push(Level::Info, text);
         cx.core.buy_games(accounts, ids, self.threads);
     }
@@ -521,9 +503,7 @@ impl BuyGamePage {
             ui.spacer();
             ui.text("线程").text_sm().muted();
             ui.select(&mut self.threads, &THREADS).small().w(64).tooltip("同时购买的并发线程数（默认 3）");
-            ui.checkbox(&mut self.dry_run, "试运行（只验证到最终价，不扣款）");
-            let label = if self.dry_run { "试运行" } else { "购买" };
-            if ui.button(label).primary().loading(busy).disabled(!ready).clicked() && !busy {
+            if ui.button("购买").primary().loading(busy).disabled(!ready).clicked() && !busy {
                 self.start(cx, picked);
             }
         });
@@ -548,9 +528,6 @@ impl BuyGamePage {
                 });
                 return;
             };
-            if task.dry_run {
-                ui.alert("这是试运行结果：只验证到最终价，没有扣款。");
-            }
             let columns = [
                 TableColumn::new("#").w(24),
                 TableColumn::new("账号").w(96),
@@ -568,7 +545,6 @@ impl BuyGamePage {
                     match progress.state {
                         State::Queued => ui.badge("排队"),
                         State::Running => ui.badge("购买中").primary(),
-                        State::Verified => ui.badge("验证通过").success(),
                         State::Bought => ui.badge("成功").success(),
                         State::Failed(_) => ui.badge("失败").danger(),
                         State::Unsure(_) => ui.badge("待核实").warning(),
@@ -580,7 +556,6 @@ impl BuyGamePage {
                 let detail = match &progress.state {
                     State::Failed(reason) => reason.clone(),
                     State::Unsure(_) => format!("可能已扣款 · 交易号 {}", progress.transaction),
-                    State::Verified => format!("已验证 · 交易号 {}", progress.transaction),
                     State::Bought => format!("交易号 {}", progress.transaction),
                     State::Queued | State::Running => String::new(),
                 };
@@ -626,7 +601,7 @@ impl BuyGamePage {
             ui.open_dialog(CONFIRM);
         }
         let Some(plan) = self.plan.as_ref().filter(|plan| !plan.accounts.is_empty()) else { return };
-        let dialog = ui.alert_dialog(CONFIRM, "确认真实购买").description(&plan.text);
+        let dialog = ui.alert_dialog(CONFIRM, "确认购买").description(&plan.text);
         if dialog.confirm("确认购买").cancel("取消").danger().confirmed()
             && let Some(plan) = self.plan.take()
         {
@@ -653,12 +628,11 @@ impl BuyGamePage {
         ];
     }
 
-    pub fn put_results(&mut self, dry_run: bool) {
+    pub fn put_results(&mut self) {
         let states = [
             State::Bought,
             State::Failed("余额不足：要 $18.98，钱包里有 $12.50".into()),
             State::Unsure("超时".into()),
-            State::Verified,
             State::Queued,
         ];
         let line = |(at, state): (usize, State)| Line {
@@ -667,7 +641,7 @@ impl BuyGamePage {
             currency: Some(1),
             progress: Progress { state, total: Some(1898), transaction: format!("900{at}") },
         };
-        self.task = Some(Task { dry_run, threads: 3, lines: states.into_iter().enumerate().map(line).collect() });
+        self.task = Some(Task { threads: 3, lines: states.into_iter().enumerate().map(line).collect() });
     }
 
     pub fn put_hold(&mut self, key: &str) {
@@ -741,7 +715,7 @@ mod tests {
         assert!(!page.ask, "不是这一次查的");
         page.priced(1, &prices);
         let plan = page.plan.as_ref().unwrap();
-        let accounts = [("a".into(), Some(1499)), ("c".into(), Some(1499)), ("b".into(), Some(10300))];
+        let accounts = [("a".into(), 1499), ("c".into(), 1499), ("b".into(), 10300)];
         assert_eq!((page.ask, &plan.accounts[..]), (true, &accounts[..]));
         for part in ["用 3 个账号", "$14.99：a、c", "¥103.00：b", "不买：d（没有价格）", "不买：e"]
         {

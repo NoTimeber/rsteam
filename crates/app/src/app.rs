@@ -934,13 +934,10 @@ mod tests {
         for (theme, size, look) in [(light, (1300.0, 820.0), "wide"), (dark, (1180.0, 1400.0), "tall")] {
             let mut window = with_games(theme, size);
             seen.push(window.shot(&format!("buygame-form-{look}")));
-            window.app.buygame.put_results(false);
+            window.app.buygame.put_results();
             window.app.buygame.put_hold("demo_user03");
             window.settle();
             seen.push(window.shot(&format!("buygame-results-{look}")));
-            window.app.buygame.put_results(true);
-            window.settle();
-            seen.push(window.shot(&format!("buygame-dry-{look}")));
         }
         let count = seen.len();
         seen.sort();
