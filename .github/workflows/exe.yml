@@ -62,15 +62,31 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          # 要用到上一个标签以来的提交
+          fetch-depth: 0
+
       - uses: actions/download-artifact@v8
         with:
           name: steam-tools
 
-      # 在网页上新建 Release 时标签也会触发这里,那时 Release 已经有了,只补上 exe
+      # 软件里的「更新」窗口显示 --- 上面的部分,见 crates/app/src/core/update.rs
+      - name: 写更新内容
+        run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*' "$GITHUB_REF_NAME^" 2> /dev/null || true)
+          {
+            git log --no-merges --reverse --format='- %s' "${previous:+$previous..}$GITHUB_REF_NAME"
+            printf '\n---\n\n%s\n' "Windows 桌面版,下载 steam-tools.exe 直接运行。账号数据保存在 exe 旁边的 data 和 secrets 文件夹,不要发给别人。"
+          } > notes.md
+          cat notes.md
+
+      # 在网页上新建 Release 时标签也会触发这里,那时 Release 已经有了,只补上 exe。
+      # 不用另外传校验文件:GitHub 收到 exe 时会自己算 SHA-256,软件更新时按它核对
       - name: 放到 Release
         run: |
           gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 ||
             gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
               --title "Steam 工具台 $GITHUB_REF_NAME" \
-              --notes "Windows 桌面版,下载 steam-tools.exe 直接运行。账号数据保存在 exe 旁边的 data 和 secrets 文件夹,不要发给别人。"
+              --notes-file notes.md
           gh release upload "$GITHUB_REF_NAME" steam-tools.exe --clobber

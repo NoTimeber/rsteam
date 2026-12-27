@@ -41,7 +41,7 @@ pub const PAGES: [Entry; 11] = [
     entry(Page::Uu, "UU发货", "交易", IconName::Truck, "悠悠有品自动发货和上架"),
     entry(Page::Terminal, "终端机开箱", "工具", IconName::Gift, "CS2 终端机解封和报价"),
     entry(Page::Wallet, "充值码兑换", "工具", IconName::CreditCard, "批量兑换钱包充值码"),
-    entry(Page::Settings, "运行设置", "系统", IconName::Settings, "外观、内存占用和连接检测"),
+    entry(Page::Settings, "运行设置", "系统", IconName::Settings, "外观、软件更新、内存占用和连接检测"),
 ];
 
 pub fn find(page: Page) -> &'static Entry {

@@ -12,7 +12,9 @@ mod online;
 pub mod pool;
 pub mod profile;
 pub mod purchase;
+pub mod update;
 pub mod uu;
+mod work;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -39,7 +41,9 @@ use online::Live;
 use pool::Pool;
 use profile::ProfileEvent;
 use purchase::PurchaseEvent;
+use update::UpdateEvent;
 use uu::UuEvent;
+use work::Work;
 
 /// 批量登录时账号之间隔多久
 const LOGIN_GAP: Duration = Duration::from_millis(500);
@@ -120,6 +124,7 @@ pub enum Event {
     Uu(UuEvent),
     BuyGame(GameEvent),
     Profile(ProfileEvent),
+    Update(UpdateEvent),
 }
 
 /// 名单里的一行,不带密码。
@@ -178,6 +183,7 @@ pub(crate) struct Shared {
     facts: Mutex<HashMap<String, Facts>>,
     purchase: Arc<purchase::State>,
     uu: uu::Board,
+    work: Arc<Work>,
     sender: Sender<Event>,
     waker: OnceLock<Waker>,
 }
@@ -255,6 +261,7 @@ impl Core {
             facts: Mutex::default(),
             purchase: Arc::default(),
             uu: uu::Board::default(),
+            work: Arc::default(),
             sender,
             waker: OnceLock::new(),
         };
@@ -432,7 +439,7 @@ impl Core {
     /// 只处理 `ids` 里、并且现在还在列表里的那些。
     pub fn respond(&mut self, name: String, ids: Vec<String>, accept: bool) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("手机确认", async move {
             let key = account_key(&name);
             let verb = if accept { "确认" } else { "拒绝" };
             let work = async {

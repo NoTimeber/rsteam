@@ -13,6 +13,7 @@ use crate::memory;
 use crate::pages::buygame::BuyGamePage;
 use crate::pages::list::{self, PAGES, Page};
 use crate::pages::purchase::PurchasePage;
+use crate::pages::update::Updates;
 use crate::pages::uu::UuPage;
 use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
 
@@ -37,6 +38,7 @@ pub struct ToolApp {
     purchase: PurchasePage,
     uu: UuPage,
     buygame: BuyGamePage,
+    updates: Updates,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -72,6 +74,7 @@ impl ToolApp {
             purchase: PurchasePage::default(),
             uu: UuPage::default(),
             buygame: BuyGamePage::default(),
+            updates: Updates::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -84,7 +87,7 @@ impl ToolApp {
         app
     }
 
-    /// 把上次在线的账号登回来。
+    /// 把上次在线的账号登回来,再看看有没有新版本。
     pub fn restore(&mut self) {
         if self.broken.is_none() {
             self.core.restore();
@@ -94,6 +97,9 @@ impl ToolApp {
             buygame.restore(&mut cx);
             purchase.restore(&mut cx);
         }
+        // 数据打不开时也查:新版本可能就是来修这个的
+        let Self { core, data, statuses, gcs, log, updates, .. } = self;
+        updates.check(&mut Cx { core, data, statuses, gcs, log });
     }
 
     fn write(&mut self, level: Level, text: impl Into<String>) {
@@ -160,6 +166,10 @@ impl ToolApp {
                 let Self { core, data, statuses, gcs, log, buygame, .. } = self;
                 buygame.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
+            Event::Update(event) => {
+                let Self { core, data, statuses, gcs, log, updates, .. } = self;
+                updates.handle(event, &mut Cx { core, data, statuses, gcs, log });
+            }
             Event::Inventory(..) => {
                 if let Event::Inventory(key, Ok(items)) = &event {
                     self.accounts.inventory_read(key, items.len());
@@ -200,6 +210,7 @@ impl ToolApp {
                 ui.sidebar_item(&mut self.page, entry.page, entry.label).icon(entry.icon);
             }
             ui.spacer();
+            self.updates.sidebar(ui);
             ui.row().w_fill().px(8).py(6).children(|ui| {
                 ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).muted();
             });
@@ -263,6 +274,8 @@ impl ToolApp {
                 ui.set_appearance(self.appearance);
             }
         });
+        let Self { core, data, statuses, gcs, log, updates, .. } = self;
+        updates.settings(ui, &mut Cx { core, data, statuses, gcs, log });
         ui.card().children(|ui| {
             ui.heading("内存占用");
             match memory::usage() {
@@ -319,6 +332,8 @@ impl App for ToolApp {
             self.content(ui);
             self.accounts.tidy(&mut self.core);
         });
+        let Self { core, data, statuses, gcs, log, updates, .. } = self;
+        updates.dialog(ui, &mut Cx { core, data, statuses, gcs, log });
         self.log.show(ui);
     }
 }
@@ -1307,6 +1322,51 @@ mod tests {
         }
         std::fs::remove_dir_all(&folder).unwrap();
         assert!(black(&window) >= 72 * 144, "回来没有重新读");
+    }
+
+    /// 查到新版本后左下角有按钮;点了更新才下载,有活在做时下载好了也不重启。
+    #[test]
+    fn updates_ask_first_and_wait_for_work() {
+        use crate::core::update::{Found, UpdateEvent};
+
+        let send = |window: &mut Window, event| {
+            window.app.handle(Event::Update(event));
+            window.settle();
+        };
+        for (theme, look) in [(theme::themes().0, "light"), (theme::themes().1, "dark")] {
+            let mut window = Window::new(sample(), theme);
+            window.app.page = Page::Settings;
+            window.settle();
+            let plain = window.shot(&format!("update-settings-{look}"));
+            let found = Found::sample("- 加了自动更新\n- 修好高分屏上头像小图发糊");
+            send(&mut window, UpdateEvent::Checked(Ok(Some(found))));
+            assert!(plain != window.shot(&format!("update-found-{look}")));
+            window.open("update");
+            window.shot(&format!("update-dialog-{look}"));
+            window.app.updates.pretend_downloading();
+            send(&mut window, UpdateEvent::Progress(9 << 20));
+            window.shot(&format!("update-downloading-{look}"));
+            let busy = window.app.core.pretend_working("买游戏");
+            send(&mut window, UpdateEvent::Downloaded(Ok(())));
+            window.shot(&format!("update-waiting-{look}"));
+            assert!(window.app.updates.is_ready(), "有活在做,等着");
+            drop(busy);
+            window.settle();
+            assert!(window.app.updates.is_ready(), "做完了也要用户自己点重启");
+            window.shot(&format!("update-ready-{look}"));
+            // 测试里没有真的下载文件:换不上去要说出来,还能接着用
+            window.app.updates.pretend_downloading();
+            send(&mut window, UpdateEvent::Downloaded(Ok(())));
+            assert!(!window.app.updates.is_ready());
+            window.shot(&format!("update-failed-{look}"));
+            assert!(window.app.core.close_work() && window.app.core.working().is_empty());
+        }
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.app.page = Page::Settings;
+        send(&mut window, UpdateEvent::Checked(Err("超时".into())));
+        window.shot("update-unreachable");
+        send(&mut window, UpdateEvent::Checked(Ok(None)));
+        window.shot("update-latest");
     }
 
     #[test]

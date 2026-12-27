@@ -502,6 +502,8 @@ impl Shared {
         if stop.is_cancelled() {
             return;
         }
+        // 软件马上要重启更新,这一轮不做了
+        let Some(_working) = self.begin(job.label()) else { return };
         let mut before = String::new();
         self.show_uu(key, |view| {
             before.clone_from(&view.job(job).error);

@@ -9,6 +9,7 @@ pub mod profile;
 pub mod proxies;
 pub mod purchase;
 pub mod stock;
+pub mod update;
 pub mod uu;
 
 use std::cmp::Ordering;

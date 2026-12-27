@@ -3679,6 +3679,7 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sha2",
  "steam",
  "store",
  "tokio",

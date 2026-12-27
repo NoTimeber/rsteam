@@ -149,7 +149,7 @@ impl Core {
     /// 随机画几张头像,存在软件旁边的 avatars 文件夹。
     pub fn make_avatars(&mut self, count: usize, style: art::Style) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("生成头像", async move {
             let work = spawn_blocking(move || {
                 let folder = home().join("avatars");
                 if let Err(error) = std::fs::create_dir_all(&folder) {
@@ -172,7 +172,7 @@ impl Core {
     /// 一个个改,中间隔 `gap`。`run` 是这次修改的编号(开始的时间,毫秒);重试沿用原来的,免得盖掉原样。
     pub fn change_profiles(&mut self, run: i64, jobs: Vec<(String, Job)>, gap: Duration, stop: CancellationToken) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move { shared.change_all(run, jobs, gap, &stop, None).await });
+        self.spawn_work("设置个人资料", async move { shared.change_all(run, jobs, gap, &stop, None).await });
     }
 }
 

@@ -17,6 +17,7 @@ use tokio::sync::Semaphore;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
+use super::work::Busy;
 use super::{Core, Event, Shared, pool};
 use crate::log::Level;
 
@@ -161,7 +162,7 @@ impl Core {
     pub fn place_orders(&mut self, bid: Bid, threads: usize) {
         let Bid { product, price, accounts } = bid;
         let orders = accounts.into_iter().map(|(name, count)| (name, product.clone(), (price, count))).collect();
-        self.for_each(orders, threads, async |shared, (name, product, amount): (String, Product, _)| {
+        self.for_each_work("求购", orders, threads, async |shared, (name, product, amount): (String, Product, _)| {
             let result = shared.place(&name, &product, amount).await;
             shared.send(Event::Market(MarketEvent::Placed(account_key(&name), result)));
         });
@@ -169,7 +170,7 @@ impl Core {
 
     pub fn cancel_order(&mut self, name: String, id: String) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("撤销求购", async move {
             let work = async {
                 let market = shared.market(&name).await?;
                 market.cancel_order(&id).await.map_err(|error| shared.explain_market(&name, error))
@@ -191,7 +192,7 @@ impl Core {
     /// 用一个账号一件件上架(都是同一个游戏的),每件发 [`MarketEvent::Sent`],最后发 [`MarketEvent::SellDone`]。
     pub fn sell(&mut self, name: String, sales: Vec<Sale>, stop: CancellationToken) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("上架", async move {
             let result = shared.sell(&name, &sales, &stop).await;
             shared.send(Event::Market(MarketEvent::SellDone(result)));
         });
@@ -217,7 +218,7 @@ impl Core {
     /// 一件件下架:(账号名, 在售编号)。
     pub fn remove_listings(&mut self, listings: Vec<(String, String)>) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("下架", async move {
             let mut markets: HashMap<String, Answer<Market>> = HashMap::new();
             for (at, (name, id)) in listings.into_iter().enumerate() {
                 if at > 0 {
@@ -256,10 +257,33 @@ impl Core {
         F: Future<Output = ()> + Send + 'static,
         W: Fn(Arc<Shared>, T) -> F + Clone + Send + 'static,
     {
+        self.batch(None, items, at_once, work);
+    }
+
+    /// 同 `for_each`,全部做完之前不会为了更新重启。
+    pub(super) fn for_each_work<T, F, W>(&mut self, label: &'static str, items: Vec<T>, at_once: usize, work: W)
+    where
+        T: Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+        W: Fn(Arc<Shared>, T) -> F + Clone + Send + 'static,
+    {
+        if let Some(busy) = self.shared.begin(label) {
+            self.batch(Some(Arc::new(busy)), items, at_once, work);
+        }
+    }
+
+    fn batch<T, F, W>(&mut self, busy: Option<Arc<Busy>>, items: Vec<T>, at_once: usize, work: W)
+    where
+        T: Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+        W: Fn(Arc<Shared>, T) -> F + Clone + Send + 'static,
+    {
         let slots = Arc::new(Semaphore::new(at_once));
         for item in items {
             let (shared, slots, work) = (Arc::clone(&self.shared), Arc::clone(&slots), work.clone());
+            let busy = busy.clone();
             self.spawn(async move {
+                let _busy = busy;
                 let _slot = slots.acquire_owned().await;
                 work(shared, item).await;
             });

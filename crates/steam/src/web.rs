@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use reqwest::redirect::Policy;
-use reqwest::{Client, StatusCode};
+use reqwest::{Client, ClientBuilder, StatusCode};
 use serde::Deserialize;
 
 use crate::totp;
@@ -25,6 +25,20 @@ pub fn client(proxy: Option<&Proxy>) -> reqwest::Result<Client> {
         .timeout(TIMEOUT)
         .pool_max_idle_per_host(1)
         .pool_idle_timeout(Duration::from_secs(60));
+    build(builder, proxy)
+}
+
+/// 下载大文件用的客户端:跟着跳转,只要还在传就不算超时。没给代理时跟随系统代理。
+pub fn file_client(proxy: Option<&Proxy>) -> reqwest::Result<Client> {
+    let builder = Client::builder()
+        .user_agent("steam-tools")
+        .redirect(Policy::limited(5))
+        .connect_timeout(CHECK_TIMEOUT)
+        .read_timeout(TIMEOUT);
+    build(builder, proxy)
+}
+
+fn build(builder: ClientBuilder, proxy: Option<&Proxy>) -> reqwest::Result<Client> {
     match proxy {
         Some(proxy) => {
             let scheme = if proxy.https { "https" } else { "http" };

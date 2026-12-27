@@ -341,7 +341,7 @@ impl Core {
             accounts: accounts.collect(),
         };
         let (shared, running) = (Arc::clone(&self.shared), task.clone());
-        self.spawn(async move { run(&*shared, running, turns).await });
+        self.spawn_work("内购任务", async move { run(&*shared, running, turns).await });
         Ok(task)
     }
 
@@ -377,7 +377,7 @@ impl Core {
     /// 激活一份买来的代币。不能撤销。
     pub fn activate_tokens(&mut self, name: String, item: u64) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
+        self.spawn_work("激活代币", async move {
             let key = account_key(&name);
             let mut amount = 0;
             let work = async {

@@ -22,5 +22,8 @@ fn main() -> Result<(), cpui::Error> {
     };
     let mut app = app::ToolApp::new(store::Store::open(&core::home()));
     app.restore();
-    cpui::run(options, app)
+    cpui::run(options, app)?;
+    // 到这里窗口和数据库都关好了
+    core::update::launch();
+    Ok(())
 }

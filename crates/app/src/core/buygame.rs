@@ -95,11 +95,16 @@ impl Core {
     pub fn buy_games(&mut self, accounts: Vec<(String, Option<i64>)>, ids: Vec<u32>, threads: usize) {
         let ids: Arc<[u32]> = ids.into();
         let items = accounts.into_iter().map(|(name, approved)| (name, approved, Arc::clone(&ids))).collect();
-        self.for_each(items, threads, async |shared, (name, approved, ids): (String, Option<i64>, Arc<[u32]>)| {
-            shared.progress(&name, Progress::new(State::Running));
-            let progress = shared.buy(&name, approved, &ids).await;
-            shared.progress(&name, progress);
-        });
+        self.for_each_work(
+            "买游戏",
+            items,
+            threads,
+            async |shared, (name, approved, ids): (String, Option<i64>, Arc<[u32]>)| {
+                shared.progress(&name, Progress::new(State::Running));
+                let progress = shared.buy(&name, approved, &ids).await;
+                shared.progress(&name, progress);
+            },
+        );
     }
 
     /// 再查一次没等到结果的交易,只读。
