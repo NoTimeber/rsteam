@@ -3,20 +3,22 @@
 use std::collections::HashSet;
 
 use chrono::{DateTime, Local};
-use cpui::Ui;
-use steam::gc::Game;
+use cpui::{IconName, Ui};
 use steam::shop::items::Item;
 
 use super::{ROW, Seat, Shelf, arrow, common_currency, head, line, list_height};
 use crate::core::purchase::{Catalog, Rates};
 use crate::money;
 
-/// 名称下面还有一行类型
-const ITEM_ROW: f32 = 48.0;
+const ITEM_ROW: f32 = 44.0;
+/// 分类条比一行矮一点,上下留空
+const GROUP: f32 = 32.0;
+/// 价格和两个按钮的宽度
+const PRICE: f32 = 128.0;
+const ACTIONS: f32 = 160.0;
 const PRICES: &str = "purchase-prices";
 
 pub struct View<'v> {
-    pub game: Game,
     pub shelf: &'v Shelf,
     pub rates: &'v Rates,
     pub picked: &'v [Seat],
@@ -72,6 +74,19 @@ fn compared(item: &Item, rates: &Rates) -> Vec<(String, i64, Option<i64>, Option
     prices
 }
 
+/// 分类前面的小图标。
+fn icon(category: &str) -> IconName {
+    match category {
+        "工具" => IconName::Wrench,
+        "钥匙" => IconName::Key,
+        "胶囊" => IconName::Package,
+        "印花" => IconName::Sparkle,
+        "音乐盒" => IconName::MusicNote,
+        "票券" => IconName::Receipt,
+        _ => IconName::Tag,
+    }
+}
+
 impl CatalogPanel {
     pub fn show(&mut self, ui: &mut Ui<'_>, view: &View<'_>) -> Option<Click> {
         let currency = common_currency(view.picked);
@@ -87,18 +102,13 @@ impl CatalogPanel {
             None if view.rates.rates.is_empty() => "汇率：还没有".to_owned(),
             None => format!("汇率参考：{} 个币种", view.rates.rates.len()),
         };
+        // 游戏、已选账号数在页面标题下面已经有了
         ui.flow().w_fill().gap(12).children(|ui| {
-            for text in [
-                format!("游戏：{}", view.game.label()),
-                format!("已选账号：{}", view.picked.len()),
-                format!("当前币种：{currency}"),
-                "价格源：GC 商品目录".to_owned(),
-            ] {
-                ui.text(text).text_sm().muted();
-            }
+            ui.text(format_args!("当前币种：{currency}")).text_sm().muted();
             ui.text(rate).text_sm().muted().tooltip(format_args!("来源 {}，以 USD 为基准", steam::rates::SOURCE));
-            let fetched = fetched.map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M:%S").to_string());
-            ui.text(format_args!("更新时间：{}", fetched.as_deref().unwrap_or("—"))).text_sm().muted();
+            let fetched = fetched.map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string());
+            let fetched = format!("更新时间：{}", fetched.as_deref().unwrap_or("—"));
+            ui.text(fetched).text_sm().muted().tooltip("价格来自 GC 商品目录");
         });
         if !view.shelf.error.is_empty() {
             ui.alert(&view.shelf.error).danger();
@@ -125,14 +135,27 @@ impl CatalogPanel {
             None => frame.h_fill(),
         };
         frame.children(|ui| {
-            head(ui, &[("商品", 0.0), ("价格", 130.0), ("操作", 200.0)]);
+            line(ui).children(|ui| {
+                ui.text("商品").text_sm().muted().w_fill();
+                ui.row().w(PRICE).justify_end().children(|ui| {
+                    ui.text("价格").text_sm().muted();
+                });
+                ui.row().w(ACTIONS).justify_end().children(|ui| {
+                    ui.text("操作").text_sm().muted();
+                });
+            });
+            ui.separator();
             ui.list(rows.len()).row_height(ITEM_ROW).h_fill().show(|ui, at| match &rows[at] {
                 Row::Group(category, count) => {
                     let open = !self.collapsed.contains(*category);
-                    let (_, row) = line(ui).h(ITEM_ROW).bg_muted().children_with_response(|ui| {
-                        arrow(ui, open);
-                        ui.text(category).font_semibold();
-                        ui.badge(format_args!("{count} 项"));
+                    let row = ui.row().w_fill().h(ITEM_ROW).items_center();
+                    let (_, row) = row.children_with_response(|ui| {
+                        line(ui).h(GROUP).bg_muted().rounded_md().children(|ui| {
+                            arrow(ui, open);
+                            ui.icon(icon(category)).text_color(theme.accent);
+                            ui.text(category).font_semibold();
+                            ui.text(format_args!("{count} 项")).text_sm().muted();
+                        });
                     });
                     if row.clicked() {
                         if open {
@@ -143,28 +166,28 @@ impl CatalogPanel {
                     }
                 }
                 Row::Item(item) => {
-                    line(ui).h(ITEM_ROW).children(|ui| {
-                        ui.column().w_fill().children(|ui| {
-                            ui.text(&item.name).font_semibold().truncate().tooltip(&item.name);
-                            ui.text(&item.category).text_size(11).muted();
-                        });
-                        ui.row().w(130).gap(4).items_center().children(|ui| match item.prices.get(currency) {
-                            Some(price) => {
-                                ui.text(money::cents(price, currency)).font_semibold();
-                                ui.text(currency).text_sm().muted();
+                    let row = line(ui).h(ITEM_ROW).rounded_md().hover(|style| style.bg(theme.muted.alpha(0.6)));
+                    row.children(|ui| {
+                        ui.text(&item.name).truncate().w_fill().tooltip(&item.name);
+                        ui.row().w(PRICE).gap(4).items_center().justify_end().children(|ui| {
+                            match item.prices.get(currency) {
+                                Some(price) => {
+                                    ui.text(money::cents(price, currency)).font_semibold();
+                                    ui.text(currency).text_sm().muted();
+                                }
+                                None => {
+                                    ui.text("没有这个币种").text_sm().muted();
+                                }
                             }
-                            None => {
-                                ui.text("没有这个币种").text_sm().text_color(theme.muted_foreground);
-                            }
                         });
-                        ui.row().w(200).gap(4).items_center().children(|ui| {
-                            let label = format!("查看价格({})", item.prices.0.len());
-                            if ui.button(label).small().ghost().clicked() {
+                        ui.row().w(ACTIONS).gap(4).items_center().justify_end().children(|ui| {
+                            let tip = format!("对比 {} 个币种的价格", item.prices.0.len());
+                            if ui.button("查看价格").small().ghost().tooltip(tip).clicked() {
                                 self.priced = Some((item.def_index, currency));
                                 click = Some(Click::Prices);
                                 ui.open_dialog(PRICES);
                             }
-                            let button = ui.button("加入购物车").small().disabled(view.picked.is_empty());
+                            let button = ui.button("加入购物车").small().outline().disabled(view.picked.is_empty());
                             if button.clicked() {
                                 click = Some(Click::Add(item.def_index));
                             }

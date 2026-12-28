@@ -370,8 +370,11 @@ impl PurchasePage {
 
     fn goods(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, picked: &[Seat], height: Option<f32>) {
         let shelf = &self.shelves[at(self.game)];
-        let view = catalog::View { game: self.game, shelf, rates: &self.rates, picked, height };
-        match self.catalog.show(ui, &view) {
+        let view = catalog::View { shelf, rates: &self.rates, picked, height };
+        // 和右边的购物车一样放在卡片里
+        let card = ui.card().p(16).gap(10);
+        let card = if height.is_none() { card.fill() } else { card };
+        match card.children(|ui| self.catalog.show(ui, &view)) {
             Some(catalog::Click::Add(def_index)) => {
                 if let Some(item) = shelf.catalog.as_ref().and_then(|catalog| catalog.find(def_index)) {
                     self.cart.add(cx, self.game, picked, item);

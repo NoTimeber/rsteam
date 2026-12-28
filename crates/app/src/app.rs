@@ -1381,10 +1381,10 @@ mod tests {
         window.shot("purchase-major");
     }
 
-    const ADD: (f32, f32) = (700.0, 300.0);
+    const ADD: (f32, f32) = (740.0, 279.0);
     const SUBMIT: (f32, f32) = (1226.0, 116.0);
     const CONFIRM: (f32, f32) = (798.0, 463.0);
-    const PRICES: (f32, f32) = (636.0, 297.0);
+    const PRICES: (f32, f32) = (662.0, 279.0);
     const REDEEM: (f32, f32) = (1204.0, 347.0);
     const REDEEM_CONFIRM: (f32, f32) = (840.0, 560.0);
 
