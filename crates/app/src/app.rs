@@ -136,8 +136,10 @@ impl ToolApp {
             Event::Changed => {
                 self.accounts.changed();
                 self.reload();
-                let Self { core, data, statuses, gcs, log, uu, .. } = self;
-                uu.changed(&mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, log, uu, purchase, .. } = self;
+                let cx = &mut Cx { core, data, statuses, gcs, log };
+                uu.changed(cx);
+                purchase.changed(cx);
             }
             Event::Session => self.accounts.changed(),
             Event::Checked(id) => {
@@ -995,7 +997,8 @@ mod tests {
     fn unsure_payments_survive_a_restart() {
         let mut app = sample();
         let (name, transaction) = ("demo_user03".to_owned(), "9002".to_owned());
-        let payment = store::UnsurePayment { name, transaction, reason: "超时".into() };
+        let payment =
+            store::UnsurePayment { name, transaction, reason: "超时".into(), ..store::UnsurePayment::default() };
         app.core.store().save_unsure_payment(store::Paying::Game, payment).unwrap();
         let ToolApp { core, data, statuses, gcs, log, buygame, .. } = &mut app;
         buygame.restore(&mut Cx { core, data, statuses, gcs, log });
@@ -1096,14 +1099,24 @@ mod tests {
     fn unsure_orders_survive_a_restart() {
         let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
         let (name, transaction) = ("demo_user01".to_owned(), "CS2-1-1".to_owned());
-        let order =
-            store::UnsurePayment { name, transaction, reason: "CS2 20 件 ¥20.00，等成交回应超时".into() };
+        let order = store::UnsurePayment {
+            name,
+            transaction,
+            reason: "CS2 20 件 ¥20.00，Steam 没说清扣没扣款：超时（结果码 16）".into(),
+            currency: "CNY".into(),
+            before: Some(5000),
+            pushed: None,
+        };
         window.app.core.store().save_unsure_payment(store::Paying::InGame, order).unwrap();
         let ToolApp { core, data, statuses, gcs, log, purchase, .. } = &mut window.app;
         purchase.restore(&mut Cx { core, data, statuses, gcs, log });
         window.settle();
         assert_eq!(window.app.purchase.unsure_count(), 1);
-        window.shot("purchase-unsure");
+        let waiting = window.shot("purchase-unsure");
+        window.app.core.store().update_wallet("demo_user01", true, Some(30.0), Some(23)).unwrap();
+        window.app.handle(Event::Changed);
+        window.settle();
+        assert!(waiting != window.shot("purchase-unsure-pushed"), "推来的余额要显示出来");
         window.click(SUBMIT.0, SUBMIT.1);
         window.click(CONFIRM.0, CONFIRM.1);
         assert_eq!(window.app.purchase.task_count(), 1, "没核实不能再买");

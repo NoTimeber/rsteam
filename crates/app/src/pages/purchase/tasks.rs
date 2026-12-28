@@ -20,7 +20,7 @@ fn badge(ui: &mut Ui<'_>, stage: Stage) {
     let badge = ui.badge(stage.label());
     match stage {
         Stage::Queued => badge,
-        Stage::Running | Stage::Partial => badge.warning(),
+        Stage::Running | Stage::Partial | Stage::Unsure => badge.warning(),
         Stage::Completed => badge.success(),
         Stage::Failed => badge.danger(),
     };
@@ -35,8 +35,8 @@ fn bought(account: &TaskAccount) -> String {
 fn spending(account: &TaskAccount) -> String {
     let currency = &account.cart.currency;
     match account.stage {
-        Stage::Failed if account.spent == 0 => "—".to_owned(),
-        Stage::Completed | Stage::Failed => money::cents(account.spent, currency),
+        Stage::Failed | Stage::Unsure if account.spent == 0 => "—".to_owned(),
+        Stage::Completed | Stage::Failed | Stage::Unsure => money::cents(account.spent, currency),
         _ => format!("约 {}", money::cents(cost(&account.cart.goods), currency)),
     }
 }

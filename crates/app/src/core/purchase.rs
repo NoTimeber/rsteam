@@ -14,10 +14,10 @@ use steam::gc::Game;
 use steam::session::Wire;
 use steam::shop::items::{self, Item};
 use steam::shop::major::{self, StickerPrice, Tokens};
-use steam::shop::{self, Bought, BuyError, MAX_UNITS_PER_ORDER, OrderLine, StoreData};
+use steam::shop::{self, Bought, BuyError, MAX_UNITS_PER_ORDER, OrderLine, StoreData, Wallet};
 use store::{Paying, UnsurePayment, account_key};
 use tokio::sync::oneshot;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use super::online::{Lease, Order};
 use super::{Core, Event, Shared, home, online};
@@ -27,6 +27,8 @@ use crate::money;
 /// 单个商品最多几件;真正的限制是余额,这里只防填错
 pub const MAX_QUANTITY: u32 = 9999;
 const GC_TIMEOUT: Duration = Duration::from_secs(20);
+/// 上一笔成交后,最多等多久让推来的余额存进数据库
+const BALANCE_TIMEOUT: Duration = Duration::from_secs(30);
 const RATES_TTL: i64 = 6 * 3600;
 
 /// 一个游戏的商品目录。
@@ -112,6 +114,8 @@ pub enum Stage {
     /// 只有整个任务会这样
     Partial,
     Failed,
+    /// 不知道扣没扣款,要用户核实;任务里有一个账号这样,整个任务也算
+    Unsure,
 }
 
 impl Stage {
@@ -122,6 +126,7 @@ impl Stage {
             Self::Completed => "已完成",
             Self::Partial => "部分成功",
             Self::Failed => "失败",
+            Self::Unsure => "待核实",
         }
     }
 }
@@ -538,28 +543,63 @@ async fn run(desk: &impl Desk, mut task: Task, turns: Vec<Buying>) {
                 let (spent, count) = (money::cents(account.spent, currency), units(&account.cart.goods));
                 desk.log(Level::Success, format!("{name}：{label} 内购成功 {spent}，共 {count} 件"));
             }
-            Err(error) => {
+            Err(Stop { text, unsure: false }) => {
                 account.stage = Stage::Failed;
-                desk.log(Level::Error, format!("{name}：{label} 内购失败：{error}"));
-                account.error = error;
+                desk.log(Level::Error, format!("{name}：{label} 内购失败：{text}"));
+                account.error = text;
+            }
+            Err(Stop { text, unsure: true }) => {
+                account.stage = Stage::Unsure;
+                desk.log(Level::Error, format!("{name}：{label} 内购待核实：{text}"));
+                account.error = text;
             }
         }
         drop(turn);
         desk.update(&task);
     }
-    let (done, failed) = (task.count(Stage::Completed), task.count(Stage::Failed));
-    let (stage, level) = match (done, failed) {
-        (_, 0) => (Stage::Completed, Level::Success),
-        (0, _) => (Stage::Failed, Level::Error),
-        _ => (Stage::Partial, Level::Warn),
+    let [done, failed, unsure] = [Stage::Completed, Stage::Failed, Stage::Unsure].map(|stage| task.count(stage));
+    let (stage, level) = match (done, failed, unsure) {
+        (_, 0, 0) => (Stage::Completed, Level::Success),
+        (0, _, 0) => (Stage::Failed, Level::Error),
+        (_, _, 0) => (Stage::Partial, Level::Warn),
+        _ => (Stage::Unsure, Level::Warn),
     };
     task.stage = stage;
-    desk.log(level, format!("{label} 内购任务{}：成功 {done}，失败 {failed}", stage.label()));
+    let mut text = format!("{label} 内购任务{}：成功 {done}，失败 {failed}", stage.label());
+    if unsure > 0 {
+        text.push_str(&format!("，待核实 {unsure}"));
+    }
+    desk.log(level, text);
     desk.update(&task);
 }
 
+/// 一个账号为什么没买完。
+struct Stop {
+    text: String,
+    /// 有一笔不知道扣没扣款
+    unsure: bool,
+}
+
+impl<T: Into<String>> From<T> for Stop {
+    fn from(text: T) -> Self {
+        Self { text: text.into(), unsure: false }
+    }
+}
+
+/// 一笔成交后的余额,给下一笔当「下单前余额」。要等账号那边也存好这次推送,不然它会晚到,
+/// 被当成下一笔之后才推来的。等不到就说不准。
+async fn balance_after(desk: &impl Desk, name: &str, wallet: Option<Wallet>) -> Option<i64> {
+    let cents = wallet.filter(|wallet| wallet.has_wallet)?.cents;
+    let stored = async {
+        while desk.payer(name).balance != Some(cents) {
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    timeout(BALANCE_TIMEOUT, stored).await.ok().map(|()| cents)
+}
+
 /// 给一个账号买。花的钱不会超过用户确认过的:涨价了就不买。
-async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Answer<()> {
+async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Result<(), Stop> {
     let name = account.cart.name.clone();
     let till = desk.enter(&name, game).await?;
     let payer = desk.payer(&name);
@@ -588,14 +628,14 @@ async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Answer<
     }
     desk.learn_items(game, items);
     if let Some(problem) = problem {
-        return Err(problem);
+        return Err(problem.into());
     }
 
     let wanted = units(&account.cart.goods);
     account.cart.goods = afford(&account.cart.goods, balance);
     let total = units(&account.cart.goods);
     if total == 0 {
-        return Err(format!("余额 {} 一件都买不起", money::cents(balance, &currency)));
+        return Err(format!("余额 {} 一件都买不起", money::cents(balance, &currency)).into());
     }
     if total < wanted {
         desk.log(Level::Warn, format!("{name}：余额不够买 {wanted} 件，改成 {total} 件"));
@@ -613,6 +653,7 @@ async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Answer<
         desk.log(Level::Info, format!("{name}：共 {total} 件，每笔最多 {MAX_UNITS_PER_ORDER} 件，分 {count} 笔下单"));
     }
     let mut bought = 0;
+    let mut before = Some(balance);
     for (at, lines) in (1..).zip(orders) {
         let amount: u32 = lines.iter().map(|line| line.quantity).sum();
         let cents: i64 = lines.iter().map(|line| line.price * i64::from(line.quantity)).sum();
@@ -623,6 +664,9 @@ async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Answer<
             name: name.clone(),
             transaction: id.clone(),
             reason: format!("{what}，{reason}"),
+            currency: currency.clone(),
+            before,
+            pushed: None,
         };
         let held = desk.hold(unsure("下单时软件关了"));
         let result = match held {
@@ -648,17 +692,24 @@ async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Answer<
                     Level::Info,
                     format!("{name}：第 {at}/{count} 笔成交，{amount} 件 {cents}，交易 {}", done.transaction),
                 );
+                if at < count {
+                    before = balance_after(desk, &name, done.wallet).await;
+                }
             }
             Err(error) => {
                 let mut text = error.text;
                 if error.maybe_paid {
-                    text.push_str("。这一笔可能已经扣款，先核对余额和库存，不要直接重买");
+                    text.push_str("。这一笔可能已经扣款，点「我已核实」之前这个账号不能再内购");
                 }
                 if bought > 0 {
                     let spent = money::cents(account.spent, &currency);
-                    text = format!("已成交 {bought}/{total} 件（{} 笔，{spent}）后第 {at} 笔失败：{text}", at - 1);
+                    text = format!(
+                        "已成交 {bought}/{total} 件（{} 笔，{spent}）后第 {at} 笔{}：{text}",
+                        at - 1,
+                        if error.maybe_paid { "待核实" } else { "失败" }
+                    );
                 }
-                return Err(text);
+                return Err(Stop { text, unsure: error.maybe_paid });
             }
         }
     }
@@ -699,6 +750,8 @@ mod tests {
         last: Mutex<Option<Task>>,
         logs: Mutex<Vec<String>>,
         held: Arc<Mutex<Vec<UnsurePayment>>>,
+        /// 成交后推来的余额
+        wallet: Option<Wallet>,
         full: bool,
     }
 
@@ -707,6 +760,7 @@ mod tests {
         results: Mutex<Vec<Result<(), BuyError>>>,
         orders: Arc<Mutex<Vec<shop::Order>>>,
         held: Arc<Mutex<Vec<UnsurePayment>>>,
+        wallet: Option<Wallet>,
     }
 
     impl Till for FakeTill {
@@ -719,7 +773,7 @@ mod tests {
             assert!(written, "下单前就要记下");
             lock(&self.orders).push(order.clone());
             let result = lock(&self.results).pop().unwrap_or(Ok(()));
-            result.map(|()| Bought { transaction: 7, items: vec![], wallet: None })
+            result.map(|()| Bought { transaction: 7, items: vec![], wallet: self.wallet })
         }
     }
 
@@ -736,6 +790,7 @@ mod tests {
                 results,
                 orders: Arc::clone(&self.orders),
                 held: Arc::clone(&self.held),
+                wallet: self.wallet,
             })
         }
 
@@ -892,16 +947,45 @@ mod tests {
         let orders: Vec<u32> = quantities(&shop).iter().map(|order| order[0].1).collect();
         assert_eq!(orders, [20, 20, 1], "失败的那笔不重试,剩下的 10 件不再买");
         let stages: Vec<Stage> = task.accounts.iter().map(|account| account.stage).collect();
-        assert_eq!((task.stage, stages), (Stage::Partial, vec![Stage::Failed, Stage::Failed, Stage::Completed]));
+        assert_eq!((task.stage, stages), (Stage::Unsure, vec![Stage::Unsure, Stage::Failed, Stage::Completed]));
         let failed = &task.accounts[0];
         assert_eq!(failed.spent, 2000);
-        assert!(failed.error.starts_with("已成交 20/50 件（1 笔，¥20.00）后第 2 笔失败"), "{}", failed.error);
+        assert!(failed.error.starts_with("已成交 20/50 件（1 笔，¥20.00）后第 2 笔待核实"), "{}", failed.error);
         assert!(failed.error.contains("可能已经扣款"));
         let held = lock(&shop.held);
         assert_eq!(held.len(), 1, "只有可能扣了款的那笔要核实");
         assert_eq!((held[0].name.as_str(), held[0].reason.as_str()), ("a", "CS2 20 件 ¥20.00，等成交回应超时"));
+        assert_eq!((held[0].before, held[0].currency.as_str()), (None, "CNY"), "没收到第一笔之后的余额");
         let updates = lock(&shop.updates);
         assert_eq!(updates[0], (Stage::Running, vec![Stage::Running, Stage::Queued, Stage::Queued]));
+    }
+
+    /// 明确拒绝的可以再买,不留待核实的记录。
+    #[tokio::test]
+    async fn a_clear_refusal_needs_no_check() {
+        let shop = fake(&[(1, 100)], 1000);
+        lock(&shop.results).push(Err(BuyError { text: "余额不足".into(), maybe_paid: false }));
+        let task = finish(&shop, &[cart("a", &[(1, 1, 100)])]).await;
+        assert_eq!((task.stage, task.accounts[0].error.as_str()), (Stage::Failed, "余额不足"));
+        assert!(lock(&shop.held).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_balance_before_the_order_is_written_down() {
+        let unsure = || BuyError { text: "超时".into(), maybe_paid: true };
+        let shop = fake(&[(1, 100)], 5000);
+        lock(&shop.results).push(Err(unsure()));
+        finish(&shop, &[cart("a", &[(1, 30, 100)])]).await;
+        assert_eq!(lock(&shop.held)[0].before, Some(5000));
+
+        // 第二笔用第一笔之后推来的余额;账号那边一直没存上就不写
+        for (cents, before) in [(5000, Some(5000)), (3000, None)] {
+            let wallet = Some(Wallet { has_wallet: true, cents, currency: 23 });
+            let shop = Fake { wallet, ..fake(&[(1, 100)], 5000) };
+            lock(&shop.results).extend([Err(unsure()), Ok(())]);
+            finish(&shop, &[cart("a", &[(1, 30, 100)])]).await;
+            assert_eq!(lock(&shop.held)[0].before, before);
+        }
     }
 
     #[tokio::test]
@@ -915,7 +999,12 @@ mod tests {
     #[test]
     fn unsure_orders_block_new_ones() {
         let mut core = Core::new(store::Store::in_memory().unwrap());
-        let order = |name: &str| UnsurePayment { name: name.into(), transaction: "1".into(), reason: "超时".into() };
+        let order = |name: &str| UnsurePayment {
+            name: name.into(),
+            transaction: "1".into(),
+            reason: "超时".into(),
+            ..UnsurePayment::default()
+        };
         core.shared.hold(order("Alice")).unwrap();
         assert_eq!(core.unsure_orders().unwrap(), [order("Alice")]);
         let carts = || vec![cart("bob", &[(1, 1, 100)]), cart("alice", &[(1, 1, 100)])];

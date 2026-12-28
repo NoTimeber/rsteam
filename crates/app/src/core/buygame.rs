@@ -223,6 +223,7 @@ impl Shared {
             name: name.to_owned(),
             transaction: transaction.to_owned(),
             reason: reason.to_owned(),
+            ..UnsurePayment::default()
         };
         let saved = self.store().save_unsure_payment(Paying::Game, unsure("付款时软件关了"));
         if let Err(error) = saved {

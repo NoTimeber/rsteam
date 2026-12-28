@@ -199,6 +199,7 @@ impl Store {
         Ok(())
     }
 
+    /// 记下 Steam 推来的钱包,也记到这个账号待核实的内购上。
     pub fn update_wallet(
         &self,
         name: &str,
@@ -210,7 +211,7 @@ impl Store {
             "UPDATE accounts SET has_wallet = ?, balance = ?, currency = ?, updated_at = ? WHERE account_key = ?",
             params![has_wallet, balance, currency, now_iso(), account_key(name)],
         )?;
-        Ok(())
+        balance.map_or(Ok(()), |balance| self.note_pushed_balance(name, (balance * 100.0).round() as i64))
     }
 
     /// 删账号,连同它的 maFile、登录会话、分组和代理绑定。

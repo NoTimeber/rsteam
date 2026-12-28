@@ -6,6 +6,7 @@ mod catalog;
 mod major;
 mod tasks;
 
+use chrono::{DateTime, Local};
 use cpui::{Container, IconName, Ui};
 use steam::gc::Game;
 use store::UnsurePayment;
@@ -134,12 +135,34 @@ fn at(game: Game) -> usize {
     }
 }
 
+/// 待核实订单的余额,只列出来,扣没扣由用户判断。
+fn balances(order: &UnsurePayment) -> String {
+    let cents = |cents| money::cents(cents, &order.currency);
+    let before = order.before.map_or_else(|| "没记下".to_owned(), cents);
+    let pushed = order.pushed.map_or_else(
+        || "还没收到".to_owned(),
+        |pushed| {
+            let at = DateTime::from_timestamp(pushed.at, 0).map(|at| at.with_timezone(&Local));
+            let at = at.map_or_else(String::new, |at| at.format("（%m-%d %H:%M 收到）").to_string());
+            format!("{}{at}", cents(pushed.cents))
+        },
+    );
+    format!("下单前余额 {before} · 下单后 Steam 推送的余额 {pushed}")
+}
+
 impl PurchasePage {
     /// 读出上次关软件前没核实的订单。
     pub fn restore(&mut self, cx: &mut Cx<'_>) {
         self.load_unsure(cx);
         for UnsurePayment { name, reason, .. } in &self.unsure {
             cx.log.push(Level::Warn, format!("{name}：内购订单可能已经扣款（{reason}），先到「内购任务」核实"));
+        }
+    }
+
+    /// 账号资料变了,可能是推来了新余额。
+    pub fn changed(&mut self, cx: &mut Cx<'_>) {
+        if !self.unsure.is_empty() {
+            self.load_unsure(cx);
         }
     }
 
@@ -162,7 +185,10 @@ impl PurchasePage {
             ui.key(&order.transaction, |ui| {
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     let text = format!("{} · {}", order.name, order.reason);
-                    ui.text(&text).text_sm().truncate().w_fill().tooltip(&text);
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(&text).text_sm().w_fill();
+                        ui.text(balances(order)).text_sm().muted().w_fill();
+                    });
                     if ui.button("我已核实").small().outline().clicked() {
                         verified = Some(order.transaction.clone());
                     }

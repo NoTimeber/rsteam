@@ -225,7 +225,7 @@ impl BuyGamePage {
                 return;
             }
         };
-        for UnsurePayment { name, transaction, reason } in payments {
+        for UnsurePayment { name, transaction, reason, .. } in payments {
             let text = format!("{name}：交易 {transaction} 的付款结果还没核实（{reason}），先到「买游戏」核实");
             cx.log.push(Level::Warn, text);
             self.holds.push(Hold { key: account_key(&name), name, transaction, reason, checking: false });

@@ -22,7 +22,16 @@ impl Paying {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Steam 推来的一次余额。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pushed {
+    /// 最小单位
+    pub cents: i64,
+    /// 什么时候收到的,秒
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsurePayment {
     /// 账号名
     pub name: String,
@@ -30,6 +39,15 @@ pub struct UnsurePayment {
     pub transaction: String,
     /// 为什么不知道结果
     pub reason: String,
+    /// 下面三个只有内购记;旧版本存的没有。余额的币种,ISO 代码
+    #[serde(default)]
+    pub currency: String,
+    /// 下单前的余额,最小单位;说不准的不记
+    #[serde(default)]
+    pub before: Option<i64>,
+    /// 下单后 Steam 最近一次推来的余额
+    #[serde(default)]
+    pub pushed: Option<Pushed>,
 }
 
 impl Store {
@@ -43,14 +61,26 @@ impl Store {
         Ok(self.unsure_payments(paying)?.iter().any(|payment| account_key(&payment.name) == key))
     }
 
-    /// 同一笔交易再存一次就是换原因。
+    /// 同一笔交易再存一次就是换原因;已经收到的余额留着。
     pub fn save_unsure_payment(&self, paying: Paying, payment: UnsurePayment) -> Result<()> {
         let mut payments = self.unsure_payments(paying)?;
         match payments.iter_mut().find(|known| known.transaction == payment.transaction) {
-            Some(known) => *known = payment,
+            Some(known) => *known = UnsurePayment { pushed: payment.pushed.or(known.pushed), ..payment },
             None => payments.push(payment),
         }
         self.set_setting(paying.key(), &payments)
+    }
+
+    /// 把推来的余额记到这个账号还没核实的内购上。
+    pub(crate) fn note_pushed_balance(&self, name: &str, cents: i64) -> Result<()> {
+        let key = account_key(name);
+        let mut payments = self.unsure_payments(Paying::InGame)?;
+        let mut noted = false;
+        for payment in payments.iter_mut().filter(|payment| account_key(&payment.name) == key) {
+            payment.pushed = Some(Pushed { cents, at: chrono::Utc::now().timestamp() });
+            noted = true;
+        }
+        if noted { self.set_setting(Paying::InGame.key(), &payments) } else { Ok(()) }
     }
 
     pub fn remove_unsure_payment(&self, paying: Paying, transaction: &str) -> Result<()> {
@@ -65,12 +95,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pushed_balances_are_noted() {
+        let store = Store::in_memory().unwrap();
+        let old = serde_json::json!([{"name": "Fake", "transaction": "1", "reason": "旧版本存的"}]);
+        store.set_setting(Paying::InGame.key(), &old).unwrap();
+        let payment = |name: &str, transaction: &str, reason: &str| UnsurePayment {
+            name: name.into(),
+            transaction: transaction.into(),
+            reason: reason.into(),
+            currency: "CNY".into(),
+            before: Some(1000),
+            pushed: None,
+        };
+        store.save_unsure_payment(Paying::InGame, payment("fake", "2", "a")).unwrap();
+        store.save_unsure_payment(Paying::InGame, payment("other", "3", "a")).unwrap();
+        store.save_unsure_payment(Paying::Game, payment("fake", "4", "a")).unwrap();
+        store.update_wallet("FAKE", true, Some(8.1), Some(23)).unwrap();
+        store.update_wallet("fake", false, None, None).unwrap();
+        // 结果比余额后到,不能把余额冲掉
+        store.save_unsure_payment(Paying::InGame, payment("fake", "2", "b")).unwrap();
+        let known = store.unsure_payments(Paying::InGame).unwrap();
+        let cents: Vec<_> = known.iter().map(|one| one.pushed.map(|pushed| pushed.cents)).collect();
+        assert_eq!(cents, [Some(810), Some(810), None]);
+        assert_eq!((known[1].reason.as_str(), known[1].before), ("b", Some(1000)));
+        assert_eq!(store.unsure_payments(Paying::Game).unwrap()[0].pushed, None);
+    }
+
+    #[test]
     fn unsure_payments_stay_until_removed() {
         let store = Store::in_memory().unwrap();
         let payment = |transaction: &str, reason: &str| UnsurePayment {
             name: "Fake".into(),
             transaction: transaction.into(),
             reason: reason.into(),
+            ..UnsurePayment::default()
         };
         assert!(!store.has_unsure_payment(Paying::Game, "fake").unwrap());
         store.save_unsure_payment(Paying::Game, payment("1", "a")).unwrap();

@@ -24,7 +24,7 @@ pub use groups::Group;
 pub use import::{NewAccount, parse_accounts_text};
 pub use profile::{ProfileBackup, ProfileLibrary};
 pub use sessions::{Session, session_key};
-pub use unsure::{Paying, UnsurePayment};
+pub use unsure::{Paying, Pushed, UnsurePayment};
 pub use uu::{UuBinding, UuToken};
 pub use vault::Vault;
 

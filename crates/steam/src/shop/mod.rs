@@ -199,7 +199,7 @@ impl Order {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuyError {
     pub text: String,
-    /// 已经同意扣款了才出的错:钱可能扣了
+    /// 同意扣款已经发出去了,又没有得到明确的拒绝:钱可能扣了
     pub maybe_paid: bool,
 }
 
@@ -211,6 +211,40 @@ impl BuyError {
     fn after(text: impl std::fmt::Display) -> Self {
         Self { text: text.to_string(), maybe_paid: true }
     }
+}
+
+/// 同意扣款后 Steam 回的不是 OK:只有明确说不能付的才算没扣款,其余的(包括不认识的)都说不准。
+/// 含义照 Valve 的 EResult 文档。
+fn not_authorized(result: u32) -> BuyError {
+    let refused = |why: &str| BuyError::before(format!("Steam 拒绝扣款：{why}（结果码 {result}）"));
+    let why = match result {
+        43 => return refused("账号已停用"),
+        69 => return refused("家长控制不允许"),
+        73 => return refused("账号被锁定"),
+        83 => return refused("所在地区不能买"),
+        107 => return refused("钱包余额不足"),
+        2 => "一般性失败，没说原因",
+        3 => "Steam 内部没连上",
+        8 => "参数不对",
+        10 => "Steam 正忙",
+        11 => "交易状态不对",
+        15 => "拒绝访问",
+        16 => "超时",
+        17 => "账号有封禁",
+        20 => "服务暂时不可用",
+        22 => "还在处理中",
+        24 => "权限不够",
+        25 => "超过上限",
+        29 => "重复的请求",
+        40 => "操作被拦下",
+        42 => "找不到这笔交易",
+        52 => "交易已取消",
+        84 => "操作太频繁",
+        100 => "款项还没结清",
+        108 => "没处理完的交易太多",
+        _ => "不认识的结果",
+    };
+    BuyError::after(format!("Steam 没说清扣没扣款：{why}（结果码 {result}）"))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -248,7 +282,7 @@ pub async fn buy(line: &impl Line, order: &Order) -> Result<Bought, BuyError> {
     let mut wallets = line.wallets();
     let result = line.authorize(trans_id).await.map_err(|error| BuyError::after(format!("同意扣款没成功：{error}")))?;
     if result != OK {
-        return Err(BuyError::before(format!("Steam 没有扣款 result={result}")));
+        return Err(not_authorized(result));
     }
 
     let mut finalize = CMsgGCStorePurchaseFinalize::new();
@@ -470,11 +504,15 @@ pub(crate) mod tests {
         assert!(!error.maybe_paid && error.text.contains("result=8（country=CN currency=25 cost=100）"), "{error:?}");
 
         let mut fake = shop(Game::Cs2, 77);
-        fake.authorize_result = Ok(2);
-        assert!(!buy(&fake, &one).await.unwrap_err().maybe_paid);
+        fake.authorize_result = Ok(107);
+        let error = buy(&fake, &one).await.unwrap_err();
+        assert!(!error.maybe_paid && error.text.contains("余额不足（结果码 107）"), "{error:?}");
+        fake.authorize_result = Ok(16);
+        let error = buy(&fake, &one).await.unwrap_err();
+        assert!(error.maybe_paid && error.text.contains("超时（结果码 16）"), "{error:?}");
         fake.authorize_result = Err("超时".into());
         assert!(buy(&fake, &one).await.unwrap_err().maybe_paid);
-        assert_eq!(fake.kinds(), [2510, 2510], "没同意扣款就不能去成交");
+        assert_eq!(fake.kinds(), [2510; 3], "没同意扣款就不能去成交");
 
         // 扣款后没等到成交回应
         let inner = shop(Game::Cs2, 77);
@@ -485,6 +523,13 @@ pub(crate) mod tests {
         });
         assert!(buy(&silent, &one).await.unwrap_err().maybe_paid);
         assert_eq!(silent.kinds(), [2510, 2504], "不能重试");
+    }
+
+    #[test]
+    fn only_clear_refusals_mean_not_paid() {
+        let clear: Vec<u32> = (0..300).filter(|result| !not_authorized(*result).maybe_paid).collect();
+        assert_eq!(clear, [43, 69, 73, 83, 107]);
+        assert!(not_authorized(22).text.contains("处理中") && not_authorized(999).text.contains("不认识"));
     }
 
     #[test]
