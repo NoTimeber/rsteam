@@ -41,6 +41,8 @@ pub struct ProxyForm {
     groups: BTreeSet<String>,
     /// 几个账号平分选的代理,每个账号绑一个
     spread: bool,
+    /// 原来指定的都删了
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -416,12 +418,15 @@ impl AccountsPage {
             let hint = match form.route {
                 Route::Pool => "账户分组关联了代理组就用那些，否则从没被单独绑定的代理里自动分。连不上会自动换；添加过代理后，没有可用的就拒绝登录，不直连。",
                 Route::Direct => "这些账号不走代理。",
-                Route::Bind => "选代理或代理组。连不上时只在选的里面换；全停用时会拒绝登录，不会改成直连。",
+                Route::Bind => "选代理或代理组。连不上时只在选的里面换；全停用或删光时会拒绝登录，不会改用别的代理，也不会直连。",
             };
             ui.column().w(440).children(|ui| {
                 ui.text(hint).muted();
             });
             if form.route == Route::Bind {
+                if form.lost {
+                    ui.alert("原来指定的代理已删除，请重新选，或改成自动、直连。").warning();
+                }
                 if cx.data.proxies.proxies.is_empty() {
                     ui.alert("还没有代理，请先到代理管理添加。").warning();
                 }
@@ -478,8 +483,11 @@ impl ProxyForm {
                 Some(Binding::Direct) => form.route = Route::Direct,
                 Some(Binding::Bind { proxy_ids, group_ids }) => {
                     form.route = Route::Bind;
-                    form.proxies = proxy_ids.iter().cloned().collect();
-                    form.groups = group_ids.iter().cloned().collect();
+                    let config = &cx.data.proxies;
+                    let group = |id: &&String| config.groups.iter().any(|group| group.id == **id);
+                    form.proxies = proxy_ids.iter().filter(|id| config.find(id).is_some()).cloned().collect();
+                    form.groups = group_ids.iter().filter(group).cloned().collect();
+                    form.lost = form.proxies.is_empty() && form.groups.is_empty();
                 }
                 None => {}
             }

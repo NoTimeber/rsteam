@@ -219,14 +219,7 @@ pub fn proxy_view(cx: &Cx<'_>, row: &Row) -> ProxyView {
         let names = config.groups.iter().filter(|group| test(&group.id)).map(|group| group.name.as_str());
         names.collect::<Vec<_>>().join("、")
     };
-    let total = config
-        .proxies
-        .iter()
-        .filter(|proxy| {
-            matches!(binding, Some(Binding::Bind { proxy_ids, .. }) if proxy_ids.contains(&proxy.id))
-                || proxy.group_ids.iter().any(|id| groups.contains(id) || linked.contains(id))
-        })
-        .count();
+    let total = config.chosen(&row.name, &row.group_id).map_or(0, |chosen| chosen.len());
     let source = if linked.is_empty() {
         String::new()
     } else {
@@ -238,6 +231,16 @@ pub fn proxy_view(cx: &Cx<'_>, row: &Row) -> ProxyView {
             "代理全停用",
             format!("绑定的 {total} 个代理{source}都停用了，这个账号不登录、不发 Steam 请求"),
         ),
+        Candidates::Gone => {
+            let empty = names(&|id| groups.contains(id) || linked.contains(id));
+            let (label, why) = if empty.is_empty() {
+                ("代理已删除", "指定的代理已删除".to_owned())
+            } else {
+                ("代理组空了", format!("指定的代理组 {empty} 里没有代理了"))
+            };
+            let tip = format!("{why}，这个账号不登录、不发 Steam 请求。请重新选代理，或改成自动、直连");
+            view(ProxyMode::Refused, label, tip)
+        }
         Candidates::Direct => view(ProxyMode::Direct, "直连", "还没有代理，Steam 请求直连".to_owned()),
         Candidates::PoolEmpty => view(
             ProxyMode::Refused,

@@ -147,12 +147,17 @@ fn pick(others: &[&Slot], usable: &[&Proxy], avoid: impl Fn(&Proxy, u32) -> bool
 }
 
 impl Pool {
-    /// 这个账号用哪个代理;None 为直连。绑定的代理全停用、或添加过代理但代理池空了时报错,不退回直连。
+    /// 这个账号用哪个代理;None 为直连。指定的代理全停用或删光、或添加过代理但代理池空了时报错,不退回直连。
     pub fn resolve(&self, config: &Config, account: &str, group: &str) -> Result<Option<(Proxy, Slot)>, String> {
         let usable = match config.candidates(account, group) {
             Candidates::Direct => return Ok(None),
             Candidates::Refused(count) => {
                 return Err(format!("绑定的 {count} 个代理都已停用，请到代理管理启用，或改这个账号的代理设置"));
+            }
+            Candidates::Gone => {
+                return Err("指定的代理已删除，或代理组里没有代理了，不会改用别的代理。请到账户管理重新选代理，\
+                            或改成自动、直连"
+                    .to_owned());
             }
             Candidates::PoolEmpty => {
                 return Err("代理池里没有能用的代理，为免暴露真实 IP 不直连。请到代理管理添加或启用代理，\

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use chrono::{Local, TimeZone};
 use cpui::{Align, Color, IconName, TableColumn, Ui};
-use store::proxies::{Binding, CheckStatus, Kind, Protocol, Proxy};
+use store::proxies::{Candidates, CheckStatus, Config, Kind, Protocol, Proxy};
 
 use super::{Cx, footer, icon_button, stat, tick, to_ids, to_rows};
 
@@ -39,6 +39,10 @@ pub struct ProxiesPage {
     import_text: String,
     error: String,
     removing: BTreeSet<String>,
+    /// 要删的代理组:id 和名字
+    removing_group: (String, String),
+    /// 删了会影响哪些账号;打开确认框时算好
+    impact: String,
     /// 正在改的代理组;id 为空是新建
     group_form: Option<(String, String, String)>,
 }
@@ -55,6 +59,8 @@ impl Default for ProxiesPage {
             import_text: String::new(),
             error: String::new(),
             removing: BTreeSet::new(),
+            removing_group: (String::new(), String::new()),
+            impact: String::new(),
             group_form: None,
         }
     }
@@ -70,6 +76,11 @@ fn dot(ui: &mut Ui<'_>, color: Color) {
 }
 
 impl ProxiesPage {
+    #[cfg(test)]
+    pub fn impact(&self) -> &str {
+        &self.impact
+    }
+
     pub fn checked(&mut self, id: &str) {
         self.checking.remove(id);
     }
@@ -97,7 +108,7 @@ impl ProxiesPage {
             if cx.data.proxies.proxies.is_empty() && cx.data.proxies.used() {
                 ui.empty("代理都删了")
                     .icon(IconName::Globe)
-                    .description("为免暴露真实 IP，没设成直连的账号现在不登录、不发 Steam 请求。添加代理后恢复。")
+                    .description("为免暴露真实 IP，没设成直连的账号现在不登录、不发 Steam 请求。添加代理后恢复，指定过代理的账号要重新选。")
                     .children(|ui| {
                         if ui.button("不用代理了，改回直连").outline().clicked() {
                             ui.open_dialog("go-direct");
@@ -125,7 +136,9 @@ impl ProxiesPage {
         self.remove_dialog(ui, cx);
         let direct = ui
             .alert_dialog("go-direct", "改回直连？")
-            .description("没单独设置代理的账号会用你的真实 IP 连 Steam。")
+            .description(
+                "没指定过代理的账号会用你的真实 IP 连 Steam。指定过代理的账号仍会拒绝登录，要到账户管理重新设置。",
+            )
             .confirm("改回直连")
             .cancel("取消")
             .danger()
@@ -152,6 +165,7 @@ impl ProxiesPage {
                 });
             }
             Some(Act::Remove(ids)) => {
+                self.impact = impact(cx, |config| config.remove_proxies(&ids));
                 self.removing = ids;
                 ui.open_dialog("remove-proxies");
             }
@@ -431,27 +445,9 @@ impl ProxiesPage {
     }
 
     fn remove_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        let bound = cx
-            .data
-            .proxies
-            .accounts
-            .values()
-            .filter(|binding| match binding {
-                Binding::Bind { proxy_ids, .. } => proxy_ids.iter().any(|id| self.removing.contains(id)),
-                Binding::Direct => false,
-            })
-            .count();
-        let mut note = if bound > 0 {
-            format!("有 {bound} 个账号绑定了它们。绑定的代理都删掉后，账号会改用代理池。")
-        } else {
-            "没有账号单独绑定它们。".to_owned()
-        };
-        if cx.data.proxies.pool().iter().all(|proxy| self.removing.contains(&proxy.id)) {
-            note.push_str("删完代理池就空了，用代理池的账号会拒绝登录，不会直连。");
-        }
         let confirmed = ui
             .alert_dialog("remove-proxies", format_args!("删除 {} 个代理？", self.removing.len()))
-            .description(note)
+            .description(&self.impact)
             .confirm("删除")
             .cancel("取消")
             .danger()
@@ -460,6 +456,20 @@ impl ProxiesPage {
             let ids = std::mem::take(&mut self.removing);
             cx.change_proxies(ui, |config| {
                 config.remove_proxies(&ids);
+                Ok(())
+            });
+        }
+        let (id, name) = &self.removing_group;
+        let confirmed = ui
+            .alert_dialog("remove-proxy-group", format_args!("删除代理组「{name}」？"))
+            .description(&self.impact)
+            .confirm("删除")
+            .cancel("取消")
+            .danger()
+            .confirmed();
+        if confirmed {
+            cx.change_proxies(ui, |config| {
+                config.remove_group(id);
                 Ok(())
             });
         }
@@ -558,10 +568,10 @@ impl ProxiesPage {
         match remove {
             Some(id) if id.is_empty() => self.group_form = None,
             Some(id) => {
-                cx.change_proxies(ui, |config| {
-                    config.remove_group(&id);
-                    Ok(())
-                });
+                self.impact = format!("组里的代理会保留。\n{}", impact(cx, |config| config.remove_group(&id)));
+                let name = cx.data.proxies.groups.iter().find(|group| group.id == id).map(|group| group.name.clone());
+                self.removing_group = (id, name.unwrap_or_default());
+                ui.open_dialog("remove-proxy-group");
             }
             None => {}
         }
@@ -569,6 +579,50 @@ impl ProxiesPage {
             self.group_form = None;
         }
     }
+}
+
+/// 名字多了只列前面的。
+fn list_names(names: &[&str]) -> String {
+    const SHOWN: usize = 20;
+    let more = if names.len() > SHOWN { "……".to_owned() } else { String::new() };
+    format!("{}{more}", names[..names.len().min(SHOWN)].join("、"))
+}
+
+/// 这样删了以后哪些账号会受影响。
+fn impact(cx: &Cx<'_>, remove: impl FnOnce(&mut Config)) -> String {
+    let before = &cx.data.proxies;
+    let mut after = before.clone();
+    remove(&mut after);
+    let slots = cx.core.slots();
+    let pool_emptied = !before.pool().is_empty() && after.pool().is_empty();
+    let (mut refused, mut fewer, mut moved, mut pool) = (vec![], vec![], vec![], vec![]);
+    for row in &cx.data.rows {
+        let name = row.name.as_str();
+        if let Some(had) = before.chosen(name, &row.group_id) {
+            let left = after.chosen(name, &row.group_id).unwrap_or_default();
+            if left.len() == had.len() {
+                continue;
+            }
+            if left.iter().any(|proxy| proxy.enabled) { fewer.push(name) } else { refused.push(name) }
+        } else if before.candidates(name, &row.group_id) != Candidates::Direct {
+            if pool_emptied {
+                pool.push(name);
+            } else if slots.get(&row.key).is_some_and(|slot| after.find(&slot.proxy_id).is_none()) {
+                moved.push(name);
+            }
+        }
+    }
+    let lines: Vec<String> = [
+        (refused, "个账号指定的代理就没有能用的了，会拒绝登录，要重新选代理"),
+        (pool, "个账号用的代理池就空了，会拒绝登录，不会直连"),
+        (fewer, "个账号指定的代理会变少，只用剩下的"),
+        (moved, "个账号正自动用着它们，会换成代理池里别的代理"),
+    ]
+    .into_iter()
+    .filter(|(names, _)| !names.is_empty())
+    .map(|(names, what)| format!("{} {what}：{}。", names.len(), list_names(&names)))
+    .collect();
+    if lines.is_empty() { "不影响现有的账号。".to_owned() } else { lines.join("\n") }
 }
 
 fn stats(ui: &mut Ui<'_>, cx: &Cx<'_>) {

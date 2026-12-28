@@ -138,6 +138,9 @@ impl Groups {
                     for proxies in cx.data.proxies.groups.iter().filter(|proxies| links.contains(&proxies.id)) {
                         ui.badge(&proxies.name);
                     }
+                    if !gone(cx, &links).is_empty() {
+                        ui.badge("已删除").danger();
+                    }
                 });
             });
             line.cell(|ui| {
@@ -184,8 +187,17 @@ impl Groups {
                     tick(ui, &mut self.links, &group.id, &format!("{}（{} 个代理）", group.name, count.count()));
                 }
             });
+            let gone = gone(cx, &self.links);
+            for id in &gone {
+                tick(ui, &mut self.links, id, "已删除的代理组");
+            }
+            if !gone.is_empty() {
+                ui.alert("关联的代理组已删除，没单独指定代理的成员会拒绝登录。请重新选，或取消勾选改用代理池。")
+                    .warning();
+            }
             let help = "此分组中的账户会通过这些代理组登录，效果与在账户上绑定代理组相同。账户上单独绑定的代理或代理组\
-                        仍然生效，两套合在一起。留空则成员只用自己的绑定，没有就用代理池。";
+                        仍然生效，两套合在一起。留空则成员只用自己的绑定，没有就用代理池。代理组删了或空了会拒绝登录，\
+                        不会改用代理池。";
             ui.text(help).text_sm().muted().w_fill();
             ui.row().gap(8).children(|ui| {
                 let name = self.name.trim();
@@ -218,6 +230,7 @@ impl Groups {
                 .is_some();
         if linked_now {
             ui.toast("已保存").success();
+            self.links = linked(cx, id);
         }
         self.name = name;
     }
@@ -358,6 +371,11 @@ impl Groups {
             });
         });
     }
+}
+
+/// 其中已经删掉的代理组。
+fn gone(cx: &Cx<'_>, links: &BTreeSet<String>) -> Vec<String> {
+    links.iter().filter(|id| !cx.data.proxies.groups.iter().any(|group| group.id == **id)).cloned().collect()
 }
 
 fn linked(cx: &Cx<'_>, id: &str) -> BTreeSet<String> {

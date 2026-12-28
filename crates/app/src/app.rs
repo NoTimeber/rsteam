@@ -555,6 +555,48 @@ mod tests {
         assert!(closed != window.shot("dialog-go-direct"));
     }
 
+    /// 删代理和代理组之前列出受影响的账号,确认了才删;删完指定过的账号拒绝登录。
+    #[test]
+    fn removing_proxies_lists_the_accounts_first() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        let group = window.app.data.groups[0].id.clone();
+        let mut config = window.app.core.store().proxies().unwrap();
+        config.link_account_group(&group, vec![config.groups[0].id.clone()]);
+        window.app.core.store().set_proxies(&config).unwrap();
+        window.app.data = window.app.core.snapshot().unwrap();
+        window.app.page = Page::Proxies;
+        window.settle();
+        window.click(1131.0, 329.0);
+        window.shot("proxy-removing");
+        assert!(window.app.proxies.impact().contains("demo_user03"));
+        let refused = |window: &Window, name: &str, group: &str| {
+            let config = window.app.core.store().proxies().unwrap();
+            config.candidates(name, group) == store::proxies::Candidates::Gone
+        };
+        assert!(!refused(&window, "demo_user03", ""), "还没确认");
+        window.click(752.0, 422.0);
+        assert!(refused(&window, "demo_user03", ""));
+
+        window.open("proxy-groups");
+        window.click(806.0, 377.0);
+        window.shot("proxy-group-removing");
+        let impact = window.app.proxies.impact();
+        assert!(impact.contains("demo_user01、demo_user02") && !impact.contains("demo_user03"), "{impact}");
+        assert!(!refused(&window, "demo_user01", &group), "还没确认");
+        window.click(752.0, 432.0);
+        assert!(refused(&window, "demo_user01", &group));
+
+        let app = std::mem::replace(&mut window.app, ToolApp::new(Store::in_memory()));
+        let mut window = Window::sized(app, theme::themes().0, (1600.0, 760.0));
+        window.app.page = Page::Accounts;
+        window.settle();
+        window.shot("accounts-gone");
+        window.click(329.0, 110.0);
+        window.shot("groups-gone");
+        window.click(260.0, 288.0);
+        window.shot("group-gone");
+    }
+
     #[test]
     fn accounts_and_proxies_show_data() {
         let mut window = Window::new(sample(), theme::themes().0);

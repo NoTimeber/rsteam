@@ -257,9 +257,9 @@ pub struct Config {
     used: bool,
     pub proxies: Vec<Proxy>,
     pub groups: Vec<ProxyGroup>,
-    /// 账号键 → 绑定;没有的用代理池
+    /// 账号键 → 绑定;没有的用代理池。指定的都删了时留着原来的 id,表示要拒绝,见 [`keep_known`]
     pub accounts: BTreeMap<String, Binding>,
-    /// 账户分组 id → 关联的代理组
+    /// 账户分组 id → 关联的代理组;都删了时同样留着
     pub account_groups: BTreeMap<String, Vec<String>>,
 }
 
@@ -269,13 +269,24 @@ pub enum Candidates<'a> {
     Direct,
     /// 绑定的代理全停用了:拒绝,不退回直连
     Refused(usize),
+    /// 指定过代理,但都删了,或指定的代理组里没有代理:拒绝,不改用代理池
+    Gone,
     /// 添加过代理,但代理池里没有能用的:也拒绝
     PoolEmpty,
     Proxies(Vec<&'a Proxy>),
 }
 
+/// 去掉已经不存在的 id;`all` 里一个都不剩时原样留着,免得像从没指定过一样改用代理池。
+fn keep_known(all: &mut [(&mut Vec<String>, &HashSet<String>)]) {
+    if all.iter().any(|(ids, known)| ids.iter().any(|id| known.contains(id))) {
+        for (ids, known) in all {
+            ids.retain(|id| known.contains(id));
+        }
+    }
+}
+
 impl Config {
-    /// 去掉指向不存在的代理 / 代理组的引用。
+    /// 去掉指向不存在的代理 / 代理组的引用;指定的全没了的留着。
     fn tidy(&mut self) {
         self.version = VERSION;
         self.proxies.retain(|proxy| !proxy.id.is_empty() && !proxy.host.is_empty());
@@ -288,13 +299,12 @@ impl Config {
         self.accounts.retain(|_, binding| match binding {
             Binding::Direct => true,
             Binding::Bind { proxy_ids, group_ids } => {
-                proxy_ids.retain(|id| proxies.contains(id));
-                group_ids.retain(|id| groups.contains(id));
+                keep_known(&mut [(&mut *proxy_ids, &proxies), (&mut *group_ids, &groups)]);
                 !proxy_ids.is_empty() || !group_ids.is_empty()
             }
         });
         self.account_groups.retain(|_, linked| {
-            linked.retain(|id| groups.contains(id));
+            keep_known(&mut [(&mut *linked, &groups)]);
             !linked.is_empty()
         });
     }
@@ -316,16 +326,18 @@ impl Config {
             .collect()
     }
 
-    /// `account_group`:账号所在的账户分组,没有为空。
-    pub fn candidates(&self, account: &str, account_group: &str) -> Candidates<'_> {
-        let binding = self.accounts.get(&account_key(account));
-        let (proxy_ids, group_ids): (&[String], &[String]) = match binding {
-            Some(Binding::Direct) => return Candidates::Direct,
+    /// 给账号或它所在的账户分组指定的代理,包括停用的;没指定过为 `None`。
+    pub fn chosen(&self, account: &str, account_group: &str) -> Option<Vec<&Proxy>> {
+        let (proxy_ids, group_ids): (&[String], &[String]) = match self.accounts.get(&account_key(account)) {
+            Some(Binding::Direct) => return None,
             Some(Binding::Bind { proxy_ids, group_ids }) => (proxy_ids, group_ids),
             None => (&[], &[]),
         };
         let linked = self.account_groups.get(account_group).map_or(&[][..], Vec::as_slice);
-        let bound: Vec<&Proxy> = self
+        if proxy_ids.is_empty() && group_ids.is_empty() && linked.is_empty() {
+            return None;
+        }
+        let chosen = self
             .proxies
             .iter()
             .filter(|proxy| {
@@ -333,7 +345,18 @@ impl Config {
                     || proxy.group_ids.iter().any(|id| group_ids.contains(id) || linked.contains(id))
             })
             .collect();
-        if !bound.is_empty() {
+        Some(chosen)
+    }
+
+    /// `account_group`:账号所在的账户分组,没有为空。
+    pub fn candidates(&self, account: &str, account_group: &str) -> Candidates<'_> {
+        if self.accounts.get(&account_key(account)) == Some(&Binding::Direct) {
+            return Candidates::Direct;
+        }
+        if let Some(bound) = self.chosen(account, account_group) {
+            if bound.is_empty() {
+                return Candidates::Gone;
+            }
             let total = bound.len();
             let enabled: Vec<&Proxy> = bound.into_iter().filter(|proxy| proxy.enabled).collect();
             return if enabled.is_empty() { Candidates::Refused(total) } else { Candidates::Proxies(enabled) };
@@ -634,7 +657,8 @@ mod tests {
         config.proxies[0].enabled = false;
         assert!(config.candidates("alice", "") == Candidates::Refused(1));
         config.remove_proxies(&BTreeSet::from([first]));
-        assert_eq!(ids(config.candidates("alice", "")), ["b.com"], "绑定的删光了算没绑定");
+        assert!(config.candidates("alice", "") == Candidates::Gone, "绑定的删光了不改用代理池");
+        assert_eq!(ids(config.candidates("bob", "")), ["b.com"]);
         config.proxies[0].enabled = false;
         assert!(config.candidates("bob", "") == Candidates::PoolEmpty);
         config.go_direct();
@@ -645,11 +669,54 @@ mod tests {
         store.set_proxies(&config).unwrap();
         let mut config = store.proxies().unwrap();
         assert!(config.candidates("bob", "") == Candidates::PoolEmpty, "删光了也不直连,重启后也一样");
+        assert!(config.candidates("alice", "") == Candidates::Gone);
         config.bind(&["alice".into()], Some(&Binding::Direct));
         assert!(config.candidates("alice", "") == Candidates::Direct);
         config.go_direct();
         assert!(config.candidates("bob", "") == Candidates::Direct);
         assert!(Config::default().candidates("bob", "") == Candidates::Direct, "从没添加过代理");
+    }
+
+    /// 指定的代理组空了、删了都拒绝,账户分组关联的也一样;重新选了才恢复。
+    #[test]
+    fn a_deleted_choice_is_refused_until_chosen_again() {
+        let mut config = with("a.com:1\nb.com:2\nc.com:3");
+        for name in ["美国", "日本"] {
+            config.save_group("", name, "blue").unwrap();
+        }
+        let (us, jp) = (config.groups[0].id.clone(), config.groups[1].id.clone());
+        config.proxies[0].group_ids = vec![us.clone()];
+        config.proxies[1].group_ids = vec![jp.clone()];
+        let groups = |ids: &[&String]| Binding::Bind {
+            proxy_ids: vec![],
+            group_ids: ids.iter().map(ToString::to_string).collect(),
+        };
+        config.bind(&["one".into()], Some(&groups(&[&us])));
+        config.bind(&["both".into()], Some(&groups(&[&us, &jp])));
+        config.link_account_group("g", vec![us.clone()]);
+
+        let first = config.proxies[0].id.clone();
+        let mut emptied = config.clone();
+        emptied.remove_proxies(&BTreeSet::from([first]));
+        let mut removed = config;
+        removed.remove_group(&us);
+        for config in [emptied, removed] {
+            let store = Store::in_memory().unwrap();
+            store.set_proxies(&config).unwrap();
+            let mut config = store.proxies().unwrap();
+            assert!(config.candidates("one", "") == Candidates::Gone);
+            assert!(config.candidates("member", "g") == Candidates::Gone);
+            assert!(matches!(config.candidates("both", ""), Candidates::Proxies(list) if list[0].host == "b.com"));
+            assert!(matches!(config.candidates("other", ""), Candidates::Proxies(_)), "没指定过的照旧用代理池");
+            config.bind(&["member".into()], Some(&Binding::Direct));
+            assert!(config.candidates("member", "g") == Candidates::Direct);
+            config.bind(&["one".into()], None);
+            config.link_account_group("g", vec![jp.clone()]);
+            assert!(matches!(config.candidates("one", ""), Candidates::Proxies(_)));
+            assert!(matches!(config.candidates("x", "g"), Candidates::Proxies(list) if list[0].host == "b.com"));
+            config.link_account_group("g", vec![]);
+            assert!(config.chosen("x", "g").is_none(), "取消关联就用代理池");
+        }
     }
 
     #[test]
