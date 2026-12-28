@@ -319,7 +319,8 @@ impl AccountsPage {
         let mut answer = None;
         ui.dialog("confirmations").title(format_args!("手机确认：{}", state.name)).children(|ui| {
             let idle = !state.loading && !state.busy;
-            ui.row().w(464).gap(8).items_center().children(|ui| {
+            // 和下面每条的勾选框对齐
+            ui.row().w(464).pl(CARD_INSET).gap(8).items_center().children(|ui| {
                 let all = !state.list.is_empty() && state.picked.len() == state.list.len();
                 let mut check = all;
                 if ui.checkbox(&mut check, "全选").disabled(state.list.is_empty() || !idle).changed() {
@@ -463,8 +464,11 @@ impl ProxyForm {
     }
 }
 
+/// 一条手机确认的左右留白。
+const CARD_INSET: f32 = 12.0;
+
 fn confirmation(ui: &mut Ui<'_>, item: &Confirmation, picked: &mut BTreeSet<String>, enabled: bool) {
-    ui.column().w_fill().px(12).py(8).gap(4).bordered().rounded_md().disabled(!enabled).children(|ui| {
+    ui.column().w_fill().px(CARD_INSET).py(8).gap(4).bordered().rounded_md().disabled(!enabled).children(|ui| {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             tick(ui, picked, &item.id, &item.headline);
             ui.spacer();

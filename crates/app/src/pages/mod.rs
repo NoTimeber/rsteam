@@ -145,6 +145,9 @@ pub fn read_text(path: &PathBuf) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|_| format!("{name}：读不了，要 UTF-8 编码的文本"))
 }
 
+/// 表格左边框到第一列的距离。表格上面的「全选」缩进这么多,勾选框就和每行的对齐。
+pub const TICK_INSET: f32 = 13.0;
+
 /// 一个勾选项,勾上的 id 记在 `picked`。
 pub fn tick(ui: &mut Ui<'_>, picked: &mut BTreeSet<String>, id: &str, label: &str) {
     let mut on = picked.contains(id);

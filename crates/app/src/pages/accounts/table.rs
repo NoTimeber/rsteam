@@ -10,7 +10,9 @@ use steam::gc::Game;
 use super::{Act, View, found, move_menu, status_badge};
 use crate::core::{Gc, Row, Status, guard_code};
 use crate::money;
-use crate::pages::{Cx, ProxyMode, code_bar, footer, icon_button, natural, pressable, proxy_view, tick, to_rows};
+use crate::pages::{
+    Cx, ProxyMode, TICK_INSET, code_bar, footer, icon_button, natural, pressable, proxy_view, tick, to_rows,
+};
 
 const ALL: &str = "*";
 const HIDDEN_KEY: &str = "accounts-hidden-columns";
@@ -342,14 +344,20 @@ impl AccountTable {
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, act: &mut Option<Act>) {
         // 勾了账号时左边按钮多,窄窗口把搜索框让一让
-        let roomy = self.picked.is_empty() || ui.window_size().0 + self.gained >= 1280.0;
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
+        let width = ui.window_size().0 + self.gained;
+        let roomy = self.picked.is_empty() || width >= 1280.0;
+        // 再窄一行就放不下了,换行
+        let wraps = !self.picked.is_empty() && width < 1160.0;
+        let bar = if wraps { ui.flow() } else { ui.row() };
+        bar.w_fill().pl(TICK_INSET).gap(6).items_center().children(|ui| {
             if self.picked.is_empty() {
                 self.seq_pick(ui, cx);
             } else {
                 self.batch(ui, cx, act);
             }
-            ui.spacer();
+            if !wraps {
+                ui.spacer();
+            }
             let search = ui.text_input(&mut self.search).placeholder("请输入关键词").icon(IconName::Search);
             search.clearable().small().w(if roomy { 200 } else { 130 });
             self.filter_form(ui, cx);

@@ -8,7 +8,7 @@ use steam::market::{Listing, ListingStatus};
 use super::{Tools, minute, panel, price, table_height, thumb};
 use crate::core::market::MarketEvent;
 use crate::log::Level;
-use crate::pages::{Cx, icon_button, tick};
+use crate::pages::{Cx, TICK_INSET, icon_button, tick};
 
 const PAGE: usize = 50;
 const STATUSES: [(Option<ListingStatus>, &str); 4] = [
@@ -194,6 +194,8 @@ impl ListingsTab {
                 text.push_str(&format!(" · 买家付 {buyer}（到手 {receive}）"));
             }
             ui.text(text).text_sm().muted();
+        });
+        ui.row().w_fill().pl(TICK_INSET).gap(8).items_center().children(|ui| {
             let mut all = !shown.is_empty() && self.picked.len() == shown.len();
             let some = !all && !self.picked.is_empty();
             if ui.checkbox(&mut all, "全选").indeterminate(some).changed() {

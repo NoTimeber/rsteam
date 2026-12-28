@@ -6,7 +6,7 @@ use cpui::{Align, IconName, Side, TableColumn, Ui};
 
 use super::{Act, View, found, status_badge};
 use crate::core::Row;
-use crate::pages::{Cx, footer, icon_button, pressable, tick};
+use crate::pages::{Cx, TICK_INSET, footer, icon_button, pressable, tick};
 
 const ADD: &str = "add-accounts";
 const ALL: &str = "*";
@@ -241,10 +241,10 @@ impl Groups {
         let rows: Vec<&Row> = all.clone().filter(|row| found(row, &search)).collect();
         self.picked.retain(|key| rows.iter().any(|row| row.key == *key));
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(format_args!("账户 {}", all.count())).font_semibold();
             if !rows.is_empty() {
-                tick_all(ui, &mut self.picked, &rows);
+                ui.row().pl(TICK_INSET).children(|ui| tick_all(ui, &mut self.picked, &rows));
             }
+            ui.text(format_args!("账户 {}", all.count())).font_semibold();
             if !self.picked.is_empty() {
                 let accent = ui.theme().accent;
                 ui.text(format_args!("已选 {} 个", self.picked.len())).font_semibold().text_color(accent);
@@ -332,7 +332,7 @@ impl Groups {
                 ui.empty("没有可以添加的账户").icon(IconName::Users).children(|_| {});
                 ui.spacer();
             } else {
-                tick_all(ui, &mut form.picked, &rows);
+                ui.row().pl(TICK_INSET).children(|ui| tick_all(ui, &mut form.picked, &rows));
                 let columns = [
                     TableColumn::new("").w(20),
                     TableColumn::new("账号").w_fill(),

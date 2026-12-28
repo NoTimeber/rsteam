@@ -953,6 +953,41 @@ mod tests {
         assert!(first != window.shot("history-stopped"));
     }
 
+    /// 「全选」的勾选框和下面第一行的勾选框左边对齐。
+    #[test]
+    fn select_all_lines_up_with_the_rows() {
+        // 从 x 往右,第一个和底色不一样的点就是勾选框的左边
+        let edge = |pixels: &[u32], x: usize, y: usize| {
+            let line = &pixels[y * SIZE.0 as usize..][..SIZE.0 as usize];
+            (x..x + 40).find(|&at| line[at] != line[x]).expect("没找到勾选框")
+        };
+        let aligned = |window: &Window, name: &str, x: usize, (all, row): (usize, usize)| {
+            let pixels = window.shot(name);
+            assert_eq!(edge(&pixels, x, all), edge(&pixels, x, row), "{name}");
+        };
+        let light = theme::themes().0;
+        for (folded, left) in [(false, 233), (true, 73)] {
+            let fold = |window: &mut Window| {
+                if folded {
+                    window.click(186.0, 32.0);
+                }
+            };
+            let mut window = Window::new(sample(), light);
+            fold(&mut window);
+            aligned(&window, "align-accounts", left + 3, (300, 386));
+            let id = window.app.data.groups[0].id.clone();
+            window.app.accounts.open_groups(Some(&id));
+            window.settle();
+            aligned(&window, "align-group", left + 3, (418, 501));
+            window.open("add-accounts");
+            aligned(&window, "align-group-add", 515, (116, 200));
+
+            let mut window = with_market(light, 2, SIZE);
+            fold(&mut window);
+            aligned(&window, "align-listings", left + 19, (264, 350));
+        }
+    }
+
     #[test]
     fn confirmations_and_bindings_show() {
         let mut window = Window::new(sample(), theme::themes().0);
@@ -1154,7 +1189,7 @@ mod tests {
         assert_eq!(window.app.market.selling(), (2, false));
 
         let mut window = with_market(light, 2, SIZE);
-        window.click(1008.0, 224.0);
+        window.click(370.0, 264.0);
         assert!(plain != dimmed(&window, "market-remove-confirm"));
     }
 
