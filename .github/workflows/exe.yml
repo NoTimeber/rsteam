@@ -1,4 +1,4 @@
-# 构建 Windows 的 steam-tools.exe。
+# 构建 Windows 的 steam-tools.exe。每次先跑测试,不通过就不构建,也不发布。
 #
 # - 推 v* 标签时触发:构建后把 exe 放到同名的 Release(预发布)里。标签要和 Cargo.toml 的版本一致,
 #   如 0.1.0 对应 v0.1.0。
@@ -41,6 +41,10 @@ jobs:
 
       - name: 安装 Rust
         run: rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --no-self-update
+
+      # 不通过就到此为止:后面的构建、上传和发布都不会跑
+      - name: 测试
+        run: cargo test --workspace --locked
 
       - name: 构建
         run: cargo build --release --locked -p steam-tools
