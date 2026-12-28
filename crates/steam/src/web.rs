@@ -7,7 +7,7 @@ use reqwest::{Client, ClientBuilder, StatusCode};
 use serde::Deserialize;
 
 use crate::totp;
-use crate::transport::{Proxy, Scheme};
+use crate::transport::{Proxy, REACH_TIMEOUT, Scheme};
 
 /// Steam 对老版本 Chrome 的 UA 直接回 429,要用够新的
 pub const USER_AGENT: &str =
@@ -16,6 +16,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const IP_URLS: [&str; 2] = ["https://ipinfo.io/json", "https://api.ipify.org?format=json"];
 const TIME_URL: &str = "https://api.steampowered.com/ITwoFactorService/QueryTime/v1/";
+
+const COMMUNITY_URL: &str = "https://steamcommunity.com/robots.txt";
 
 /// 一个网页客户端;不自动跟着跳转(被带去登录页要能看出来)。
 pub fn client(proxy: Option<&Proxy>) -> reqwest::Result<Client> {
@@ -83,6 +85,13 @@ pub async fn sync_time() -> Option<i64> {
     let offset = server + sent.elapsed().as_secs() as i64 / 2 - totp::now();
     totp::set_offset(offset);
     Some(offset)
+}
+
+/// 经这个代理能不能打开 Steam 网页;回什么状态码都算能,407 是代理自己回的。
+pub async fn reaches(proxy: &Proxy) -> bool {
+    let Ok(client) = client(Some(proxy)) else { return false };
+    let reply = client.head(COMMUNITY_URL).timeout(REACH_TIMEOUT).send().await;
+    reply.is_ok_and(|reply| reply.status() != StatusCode::PROXY_AUTHENTICATION_REQUIRED)
 }
 
 /// 代理检测的结果。

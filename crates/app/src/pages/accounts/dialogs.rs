@@ -414,9 +414,9 @@ impl AccountsPage {
                 routes.item(Route::Bind, "指定代理");
             });
             let hint = match form.route {
-                Route::Pool => "账户分组关联了代理组就用那些，否则从没被单独绑定的代理里自动分。没有代理时直连。",
+                Route::Pool => "账户分组关联了代理组就用那些，否则从没被单独绑定的代理里自动分。连不上会自动换；添加过代理后，没有可用的就拒绝登录，不直连。",
                 Route::Direct => "这些账号不走代理。",
-                Route::Bind => "选代理或代理组。选的全停用时会拒绝登录，不会改成直连。",
+                Route::Bind => "选代理或代理组。连不上时只在选的里面换；全停用时会拒绝登录，不会改成直连。",
             };
             ui.column().w(440).children(|ui| {
                 ui.text(hint).muted();

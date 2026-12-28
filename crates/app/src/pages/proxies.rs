@@ -94,6 +94,17 @@ impl ProxiesPage {
                     self.open_form(ui, "proxy", Proxy::default());
                 }
             });
+            if cx.data.proxies.proxies.is_empty() && cx.data.proxies.used() {
+                ui.empty("代理都删了")
+                    .icon(IconName::Globe)
+                    .description("为免暴露真实 IP，没设成直连的账号现在不登录、不发 Steam 请求。添加代理后恢复。")
+                    .children(|ui| {
+                        if ui.button("不用代理了，改回直连").outline().clicked() {
+                            ui.open_dialog("go-direct");
+                        }
+                    });
+                return;
+            }
             if cx.data.proxies.proxies.is_empty() {
                 ui.empty("还没有代理")
                     .icon(IconName::Globe)
@@ -106,12 +117,25 @@ impl ProxiesPage {
             stats(ui, cx);
             self.filters(ui, cx, &mut act);
             self.table(ui, cx, &mut act);
-            footer(ui, "没单独绑定的账号自动从启用的代理里分，软件开着时同一个账号一直用同一个");
+            footer(ui, "没单独绑定的账号自动从启用的代理里分，同一个账号一直用同一个，连不上 Steam 才自动换");
         });
         self.proxy_dialog(ui, cx);
         self.import_dialog(ui, cx);
         self.groups_dialog(ui, cx);
         self.remove_dialog(ui, cx);
+        let direct = ui
+            .alert_dialog("go-direct", "改回直连？")
+            .description("没单独设置代理的账号会用你的真实 IP 连 Steam。")
+            .confirm("改回直连")
+            .cancel("取消")
+            .danger()
+            .confirmed();
+        if direct {
+            cx.change_proxies(ui, |config| {
+                config.go_direct();
+                Ok(())
+            });
+        }
         match act {
             Some(Act::Edit(proxy)) => self.open_form(ui, "proxy", *proxy),
             Some(Act::Check(proxies)) => {
@@ -417,11 +441,14 @@ impl ProxiesPage {
                 Binding::Direct => false,
             })
             .count();
-        let note = if bound > 0 {
-            format!("有 {bound} 个账号绑定了它们。绑定的代理都删掉后，账号会改用代理池，池里没有代理时直连。")
+        let mut note = if bound > 0 {
+            format!("有 {bound} 个账号绑定了它们。绑定的代理都删掉后，账号会改用代理池。")
         } else {
             "没有账号单独绑定它们。".to_owned()
         };
+        if cx.data.proxies.pool().iter().all(|proxy| self.removing.contains(&proxy.id)) {
+            note.push_str("删完代理池就空了，用代理池的账号会拒绝登录，不会直连。");
+        }
         let confirmed = ui
             .alert_dialog("remove-proxies", format_args!("删除 {} 个代理？", self.removing.len()))
             .description(note)

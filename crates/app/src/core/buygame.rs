@@ -8,7 +8,7 @@ use steam::checkout::{Checkout, Order, Package, Paid};
 use store::{Paying, UnsurePayment, account_key};
 use tokio::time::sleep;
 
-use super::{Core, Event, Shared, online, pool};
+use super::{Core, Event, Shared, online};
 use crate::log::Level;
 use crate::money;
 
@@ -155,7 +155,7 @@ impl Shared {
     /// 用账号的网页登录和代理结算;另外返回用的 cookie。
     async fn checkout(&self, name: &str) -> Result<(Checkout, String), String> {
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         Ok((Checkout::new(proxy.as_ref(), &session.cookie_header)?, session.cookie_header))
     }
 

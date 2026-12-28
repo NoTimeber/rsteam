@@ -24,6 +24,8 @@ use tokio_tungstenite::{Connector, WebSocketStream, client_async_tls_with_config
 use tokio_util::sync::{CancellationToken, DropGuard};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// 试代理通不通时最多等多久
+pub(crate) const REACH_TIMEOUT: Duration = Duration::from_secs(10);
 const PING_EVERY: Duration = Duration::from_secs(30);
 /// 这么久什么都没收到(连 pong 都没有)就当断了
 const SILENCE_LIMIT: Duration = Duration::from_secs(80);
@@ -217,6 +219,11 @@ async fn open(server: &str, proxy: Option<&Proxy>) -> Result<WebSocketStream<imp
         .await
         .map_err(|error| failed(&error))?;
     Ok(socket)
+}
+
+/// 经这个代理能不能连上这台 CM 服务器;只握手,不登录。
+pub async fn reaches(server: &str, proxy: &Proxy) -> bool {
+    matches!(timeout(REACH_TIMEOUT, open(server, Some(proxy))).await, Ok(Ok(_)))
 }
 
 /// 连到一台 CM 服务器(`host:port`)。

@@ -28,17 +28,18 @@ use steam::confirm::{Confirmation, Confirmer};
 use steam::gc::Game;
 use steam::history::Entry;
 use steam::inventory::Item;
+use steam::transport::{Proxy as Endpoint, reaches};
 use steam::{cm, totp, web};
 use store::proxies::{Check, CheckStatus, Config, Kind, Proxy};
 use store::{Group, Store, account_key};
 use tokio::runtime::{Builder, Runtime};
-use tokio::sync::Semaphore;
+use tokio::sync::{OnceCell, Semaphore};
 
 use crate::log::Level;
 use buygame::GameEvent;
 use market::MarketEvent;
 use online::Live;
-use pool::Pool;
+use pool::{Need, Pool};
 use profile::ProfileEvent;
 use purchase::PurchaseEvent;
 use update::UpdateEvent;
@@ -209,25 +210,62 @@ impl Shared {
         self.send(Event::Log(level, text.into()));
     }
 
+    /// 代理配置,和这个账号所在的账户分组。
+    fn proxy_config(&self, name: &str) -> Result<(Config, String), String> {
+        let store = self.store();
+        let config = store.proxies().map_err(|error| error.to_string())?;
+        let mut members = store.group_members().map_err(|error| error.to_string())?;
+        Ok((config, members.remove(&account_key(name)).unwrap_or_default()))
+    }
+
     /// 这个账号现在该用的代理。
     fn proxy_for(&self, name: &str) -> Result<Option<(Proxy, pool::Slot)>, String> {
-        let (config, group) = {
-            let store = self.store();
-            let config = store.proxies().map_err(|error| error.to_string())?;
-            let mut members = store.group_members().map_err(|error| error.to_string())?;
-            (config, members.remove(&account_key(name)).unwrap_or_default())
-        };
+        let (config, group) = self.proxy_config(name)?;
         self.pool.resolve(&config, name, &group)
     }
 
-    fn confirmer(&self, name: &str) -> Result<Confirmer, String> {
+    /// 发网页请求用的代理。先看它通不通,不通就换一个:请求发出去之后不再换,免得付款之类重复。
+    async fn web_proxy(&self, name: &str) -> Result<Option<Endpoint>, String> {
+        if self.proxy_for(name)?.is_none() {
+            return Ok(None);
+        }
+        self.replace_proxy(name, Need::Web).await;
+        Ok(self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index)))
+    }
+
+    /// 账号的代理连不上 Steam、别的连得上时换过去。返回换了没有。
+    async fn replace_proxy(&self, name: &str, need: Need) -> bool {
+        let Ok((config, group)) = self.proxy_config(name) else { return false };
+        // 都连同一台服务器才比得出是不是代理的问题;选一次就记住
+        let server: Arc<OnceCell<Option<String>>> = Arc::default();
+        let test = move |proxy: Endpoint, need| {
+            let server = Arc::clone(&server);
+            async move {
+                match need {
+                    Need::Web => web::reaches(&proxy).await,
+                    Need::Login => match server.get_or_init(async || cm::pick_server().await.ok()).await {
+                        Some(server) => reaches(server, &proxy).await,
+                        None => false,
+                    },
+                }
+            }
+        };
+        let Some((old, new)) = self.pool.replace(&config, name, &group, need, test).await else { return false };
+        let to =
+            if old.id == new.id { "同一个代理的另一个 IP".to_owned() } else { format!(" {}", new.address()) };
+        self.log(Level::Warn, format!("{name}：代理 {} 连不上 Steam，已换到{to}", old.address()));
+        self.send(Event::Changed);
+        true
+    }
+
+    async fn confirmer(&self, name: &str) -> Result<Confirmer, String> {
         let (secrets, session) = {
             let store = self.store();
             let secrets = store.mafile_secrets(name).map_err(|error| error.to_string())?.unwrap_or_default();
             (secrets, store.session(name).map_err(|error| error.to_string())?.unwrap_or_default())
         };
         let steam_id = if session.steam_id.is_empty() { &secrets.steam_id } else { &session.steam_id };
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         Confirmer::new(proxy.as_ref(), steam_id, &secrets.identity_secret, &secrets.device_id, &session.cookie_header)
             .map_err(|error| error.to_string())
     }
@@ -428,7 +466,7 @@ impl Core {
     pub fn load_confirmations(&mut self, name: String) {
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
-            let result = match shared.confirmer(&name) {
+            let result = match shared.confirmer(&name).await {
                 Ok(mut confirmer) => confirmer.list().await.map_err(|error| shared.explain(&name, &error)),
                 Err(error) => Err(error),
             };
@@ -443,7 +481,7 @@ impl Core {
             let key = account_key(&name);
             let verb = if accept { "确认" } else { "拒绝" };
             let work = async {
-                let mut confirmer = shared.confirmer(&name)?;
+                let mut confirmer = shared.confirmer(&name).await?;
                 let list = confirmer.list().await.map_err(|error| shared.explain(&name, &error))?;
                 let (wanted, rest): (Vec<_>, Vec<_>) = list.into_iter().partition(|item| ids.contains(&item.id));
                 if wanted.is_empty() {
@@ -577,6 +615,23 @@ mod tests {
             assert_eq!(key, "fake");
             assert!(reason.contains("停用"));
         }
+    }
+
+    #[test]
+    fn an_empty_pool_refuses_but_keeps_the_account_wanted() {
+        let mut core = core();
+        {
+            let store = core.store();
+            let mut config = store.proxies().unwrap();
+            config.bind(&["Fake".into()], None);
+            store.set_proxies(&config).unwrap();
+            store.set_want_online("Fake", true).unwrap();
+        }
+        core.log_in(vec!["Fake".into()]);
+        let event = wait(&core, |event| matches!(event, Event::Status(_, Status::Failed(_))));
+        let Event::Status(_, Status::Failed(reason)) = event else { unreachable!() };
+        assert!(reason.contains("不直连"));
+        assert_eq!(core.store().want_online().unwrap().len(), 1, "只是没代理,下次启动还要登回来");
     }
 
     #[test]

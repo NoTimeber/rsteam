@@ -253,6 +253,8 @@ pub enum Binding {
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     version: u32,
+    /// 添加过代理:之后代理池空了就拒绝,不直连
+    used: bool,
     pub proxies: Vec<Proxy>,
     pub groups: Vec<ProxyGroup>,
     /// 账号键 → 绑定;没有的用代理池
@@ -267,6 +269,8 @@ pub enum Candidates<'a> {
     Direct,
     /// 绑定的代理全停用了:拒绝,不退回直连
     Refused(usize),
+    /// 添加过代理,但代理池里没有能用的:也拒绝
+    PoolEmpty,
     Proxies(Vec<&'a Proxy>),
 }
 
@@ -275,6 +279,7 @@ impl Config {
     fn tidy(&mut self) {
         self.version = VERSION;
         self.proxies.retain(|proxy| !proxy.id.is_empty() && !proxy.host.is_empty());
+        self.used |= !self.proxies.is_empty();
         let groups: HashSet<String> = self.groups.iter().map(|group| group.id.clone()).collect();
         let proxies: HashSet<String> = self.proxies.iter().map(|proxy| proxy.id.clone()).collect();
         for proxy in &mut self.proxies {
@@ -333,10 +338,28 @@ impl Config {
             let enabled: Vec<&Proxy> = bound.into_iter().filter(|proxy| proxy.enabled).collect();
             return if enabled.is_empty() { Candidates::Refused(total) } else { Candidates::Proxies(enabled) };
         }
+        let pool = self.pool();
+        match (pool.is_empty(), self.used) {
+            (false, _) => Candidates::Proxies(pool),
+            (true, true) => Candidates::PoolEmpty,
+            (true, false) => Candidates::Direct,
+        }
+    }
+
+    /// 启用着、没被账号单独绑定的代理。
+    pub fn pool(&self) -> Vec<&Proxy> {
         let pinned = self.pinned();
-        let pool: Vec<&Proxy> =
-            self.proxies.iter().filter(|proxy| proxy.enabled && !pinned.contains(proxy.id.as_str())).collect();
-        if pool.is_empty() { Candidates::Direct } else { Candidates::Proxies(pool) }
+        self.proxies.iter().filter(|proxy| proxy.enabled && !pinned.contains(proxy.id.as_str())).collect()
+    }
+
+    /// 添加过代理。
+    pub fn used(&self) -> bool {
+        self.used
+    }
+
+    /// 代理都删了以后,改回像从没添加过代理那样直连。
+    pub fn go_direct(&mut self) {
+        self.used = !self.proxies.is_empty();
     }
 
     /// 新建(id 为空)或修改代理。连接方式变了就清掉检测结果。
@@ -355,6 +378,7 @@ impl Config {
                 return Err(Error::invalid(format!("最多 {MAX_PROXIES} 个代理")));
             }
             proxy.id = new_id()?;
+            self.used = true;
             proxy.created_at = chrono::Utc::now().timestamp_millis();
             self.proxies.push(proxy);
         }
@@ -611,8 +635,21 @@ mod tests {
         assert!(config.candidates("alice", "") == Candidates::Refused(1));
         config.remove_proxies(&BTreeSet::from([first]));
         assert_eq!(ids(config.candidates("alice", "")), ["b.com"], "绑定的删光了算没绑定");
+        config.proxies[0].enabled = false;
+        assert!(config.candidates("bob", "") == Candidates::PoolEmpty);
+        config.go_direct();
+        assert!(config.candidates("bob", "") == Candidates::PoolEmpty, "还有代理时不能改回直连");
+        let rest = config.proxies[0].id.clone();
+        config.remove_proxies(&BTreeSet::from([rest]));
+        let store = Store::in_memory().unwrap();
+        store.set_proxies(&config).unwrap();
+        let mut config = store.proxies().unwrap();
+        assert!(config.candidates("bob", "") == Candidates::PoolEmpty, "删光了也不直连,重启后也一样");
         config.bind(&["alice".into()], Some(&Binding::Direct));
         assert!(config.candidates("alice", "") == Candidates::Direct);
+        config.go_direct();
+        assert!(config.candidates("bob", "") == Candidates::Direct);
+        assert!(Config::default().candidates("bob", "") == Candidates::Direct, "从没添加过代理");
     }
 
     #[test]

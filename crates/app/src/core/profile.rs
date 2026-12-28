@@ -13,7 +13,7 @@ use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use super::{Core, Event, Shared, art, home, online, pool};
+use super::{Core, Event, Shared, art, home, online};
 use crate::log::Level;
 
 const AT_ONCE: usize = 2;
@@ -221,7 +221,7 @@ impl Shared {
             return Err(Fault::Other("这个账号没有网页会话，先登录一次".to_owned()));
         }
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         let mut editor = Editor::new(proxy.as_ref(), &session.steam_id, &session.cookie_header)?;
         if let Some(base) = base {
             editor.set_base(base);

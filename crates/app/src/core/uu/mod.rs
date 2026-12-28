@@ -17,7 +17,7 @@ use store::{UuBinding, UuToken, account_key};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
-use super::{Core, Event, Shared, online, pool};
+use super::{Core, Event, Shared, online};
 use crate::log::Level;
 use delivery::{Desk, Ledger};
 use listing::{Rules, Shop};
@@ -551,9 +551,9 @@ impl Shared {
     /// 核对并接受报价,再手机确认这一笔。
     async fn accept_offer(&self, name: &str, expected: &Expected) -> Answer<()> {
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         // 接受之前先确定手机确认用得了
-        let mut confirmer = self.confirmer(name)?;
+        let mut confirmer = self.confirmer(name).await?;
         let explain = |error| match error {
             OfferError::NeedLogin => self.web_expired(name),
             error => error.to_string(),

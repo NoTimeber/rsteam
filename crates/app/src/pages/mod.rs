@@ -237,13 +237,11 @@ pub fn proxy_view(cx: &Cx<'_>, row: &Row) -> ProxyView {
             "代理全停用",
             format!("绑定的 {total} 个代理{source}都停用了，这个账号不登录、不发 Steam 请求"),
         ),
-        Candidates::Direct if config.proxies.is_empty() => {
-            view(ProxyMode::Direct, "直连", "还没有代理，Steam 请求直连".to_owned())
-        }
-        Candidates::Direct => view(
-            ProxyMode::Direct,
-            "直连",
-            "代理池里没有可用的代理（都停用了或被账号单独绑定了），Steam 请求直连".to_owned(),
+        Candidates::Direct => view(ProxyMode::Direct, "直连", "还没有代理，Steam 请求直连".to_owned()),
+        Candidates::PoolEmpty => view(
+            ProxyMode::Refused,
+            "代理池空了",
+            "代理池里没有可用的代理（删了、停用了或被账号单独绑定了），这个账号不登录、不发 Steam 请求".to_owned(),
         ),
         Candidates::Proxies(usable) if total > 0 => {
             let groups = names(&|id| groups.contains(id) || linked.contains(id));

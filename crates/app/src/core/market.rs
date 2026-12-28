@@ -18,7 +18,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
 use super::work::Busy;
-use super::{Core, Event, Shared, pool};
+use super::{Core, Event, Shared};
 use crate::log::Level;
 
 /// 词库用完再留一会,接着打字不用重新展开
@@ -342,7 +342,7 @@ fn check_sale(sale: &Sale, items: &[Item], now: i64) -> Answer<()> {
 impl Shared {
     async fn market(&self, name: &str) -> Answer<Market> {
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         Market::new(proxy.as_ref(), &session.steam_id, &session.cookie_header)
             .map_err(|error| self.explain_market(name, error))
     }
@@ -367,7 +367,7 @@ impl Shared {
     async fn place(&self, name: &str, product: &Product, amount: (i64, u32)) -> Answer<()> {
         let currency = self.wallet(name).0;
         let market = self.market(name).await?;
-        let mut confirmer = self.confirmer(name).ok();
+        let mut confirmer = self.confirmer(name).await.ok();
         // 挂单前先记下已有的确认项,挂单后新冒出来的就是这一单
         let mut before = None;
         if let Some(confirmer) = &mut confirmer {
@@ -426,7 +426,7 @@ impl Shared {
 
     async fn stock(&self, name: &str, app: u32) -> Answer<Vec<Item>> {
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         let (steam_id, cookie) = (&session.steam_id, &session.cookie_header);
         inventory::fetch(app, proxy.as_ref(), steam_id, cookie, &Extras::new()).await.map_err(|error| match error {
             InventoryError::NeedLogin => self.web_expired(name),
@@ -490,7 +490,7 @@ impl Shared {
 
     /// 手机确认刚上架的这几件;只确认编号对得上的,别的一概不碰。
     async fn confirm_sales(&self, name: &str, market: &Market, mut waiting: Vec<&Sale>) {
-        let mut confirmer = match self.confirmer(name) {
+        let mut confirmer = match self.confirmer(name).await {
             Ok(confirmer) => confirmer,
             Err(reason) => {
                 for sale in waiting {

@@ -63,6 +63,8 @@ pub enum FailKind {
     RateLimited,
     /// 账号被封、被锁、被顶下线等,重试也没用
     Account,
+    /// 没有能用的代理,又不能直连
+    NoProxy,
     /// 网络、代理、Steam 忙,过会可以再试
     Network,
 }

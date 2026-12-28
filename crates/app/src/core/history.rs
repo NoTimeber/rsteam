@@ -6,7 +6,7 @@ use chrono::{Datelike, Local};
 use steam::history::{self, Access, HistoryError};
 use store::account_key;
 
-use super::{Core, Event, Shared, online, pool};
+use super::{Core, Event, Shared, online};
 use crate::log::Level;
 use crate::money;
 
@@ -35,7 +35,7 @@ impl Shared {
             accounts.into_iter().find(|account| account.key() == key).and_then(|account| account.currency)
         };
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         let access =
             Access { proxy: proxy.as_ref(), steam_id: &session.steam_id, cookie_header: &session.cookie_header };
         let currency = currency.map_or("", money::iso);
@@ -48,7 +48,7 @@ impl Shared {
 
     async fn store_country(&self, name: &str) -> Result<String, String> {
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         let access =
             Access { proxy: proxy.as_ref(), steam_id: &session.steam_id, cookie_header: &session.cookie_header };
         history::country(&access).await.map_err(|error| error.to_string())

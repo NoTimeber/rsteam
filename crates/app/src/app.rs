@@ -515,6 +515,21 @@ mod tests {
     }
 
     #[test]
+    fn deleting_every_proxy_does_not_quietly_go_direct() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        let mut config = window.app.core.store().proxies().unwrap();
+        config.remove_proxies(&config.proxies.iter().map(|proxy| proxy.id.clone()).collect());
+        window.app.core.store().set_proxies(&config).unwrap();
+        window.app.data = window.app.core.snapshot().unwrap();
+        window.shot("accounts-no-pool");
+        window.app.page = Page::Proxies;
+        window.settle();
+        let closed = window.shot("proxies-all-removed");
+        window.open("go-direct");
+        assert!(closed != window.shot("dialog-go-direct"));
+    }
+
+    #[test]
     fn accounts_and_proxies_show_data() {
         let mut window = Window::new(sample(), theme::themes().0);
         let accounts = window.shot("accounts-data");

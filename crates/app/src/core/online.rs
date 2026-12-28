@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 
 use super::inventory::Ask;
+use super::pool::Need;
 use super::{Event, Facts, Gc, Shared, Status, pool};
 use crate::log::Level;
 use crate::money;
@@ -375,9 +376,15 @@ impl Task {
                 }
                 _ => false,
             };
+            // 代理坏了就换一个,马上再试
+            let replaced = failure.kind == FailKind::Network
+                && tokio::select! {
+                    () = self.cancel.cancelled() => return None,
+                    replaced = self.shared.replace_proxy(&self.name, Need::Login) => replaced,
+                };
             failures += 1;
             let tries = if been_online { RECONNECT_TRIES } else { FIRST_RETRIES };
-            if !retry || failures > tries {
+            if !retry || (failures > tries && !replaced) {
                 self.log(Level::Error, &failure);
                 if matches!(failure.kind, FailKind::WrongPassword | FailKind::Account) {
                     // 下次启动也别再试了
@@ -385,7 +392,7 @@ impl Task {
                 }
                 return Some(Status::Failed(failure.text));
             }
-            let delay = if been_online { reconnect_delay(failures) } else { FIRST_DELAY };
+            let delay = if been_online && !replaced { reconnect_delay(failures) } else { FIRST_DELAY };
             self.log(Level::Warn, format!("{failure}，{} 后重试", spoken(delay)));
             self.wait(delay).await?;
         }
@@ -402,7 +409,8 @@ impl Task {
     /// 登录一次:先用保存的令牌,失效了再用密码。
     async fn attempt(&self, code: String) -> Result<Online, Failure> {
         let refuse = |text: String| Failure { kind: FailKind::Account, text };
-        let proxy = self.shared.proxy_for(&self.name).map_err(refuse)?;
+        let no_proxy = |text: String| Failure { kind: FailKind::NoProxy, text };
+        let proxy = self.shared.proxy_for(&self.name).map_err(no_proxy)?;
         if let Some((proxy, _)) = &proxy {
             let limit = || {
                 let config = self.shared.store().proxies().ok();

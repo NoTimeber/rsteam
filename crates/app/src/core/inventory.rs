@@ -14,7 +14,7 @@ use tokio::sync::{Semaphore, oneshot};
 use tokio::time::{sleep, timeout};
 
 use super::online::Order;
-use super::{Core, Event, Shared, online, pool};
+use super::{Core, Event, Shared, online};
 
 const GC_TIMEOUT: Duration = Duration::from_secs(20);
 /// 刚登录时网页 cookie 可能还没换好,等它几秒
@@ -70,7 +70,7 @@ impl Shared {
             Err(_) => return Err("CS2 GC 没连上（超时），交易冷却和磨损要靠它，过会再刷新库存".to_owned()),
         };
         let session = self.web_session(name).await?;
-        let proxy = self.proxy_for(name)?.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+        let proxy = self.web_proxy(name).await?;
         let result = inventory::fetch(CS2, proxy.as_ref(), &session.steam_id, &session.cookie_header, &extras).await;
         result.map_err(
             |error| {
