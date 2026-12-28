@@ -666,6 +666,8 @@ mod tests {
         let mut core = core();
         core.log_in(vec!["other".into(), "Fake".into()]);
         wait(&core, |event| matches!(event, Event::Status(key, Status::Queued) if key == "fake"));
+        assert!(core.close_work(), "等着登录或重连不算没做完的任务,不能挡住关软件");
+        core.reopen_work();
         core.log_out("Fake");
         std::thread::sleep(LOGIN_GAP * 2);
         let last = core.drain().into_iter().rfind(|event| matches!(event, Event::Status(key, _) if key == "fake"));
