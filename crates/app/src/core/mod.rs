@@ -237,14 +237,14 @@ impl Shared {
     async fn replace_proxy(&self, name: &str, need: Need) -> bool {
         let Ok((config, group)) = self.proxy_config(name) else { return false };
         // 都连同一台服务器才比得出是不是代理的问题;选一次就记住
-        let server: Arc<OnceCell<Option<String>>> = Arc::default();
+        let server: Arc<OnceCell<Option<Vec<String>>>> = Arc::default();
         let test = move |proxy: Endpoint, need| {
             let server = Arc::clone(&server);
             async move {
                 match need {
                     Need::Web => web::reaches(&proxy).await,
-                    Need::Login => match server.get_or_init(async || cm::pick_server().await.ok()).await {
-                        Some(server) => reaches(server, &proxy).await,
+                    Need::Login => match server.get_or_init(async || cm::pick_servers().await.ok()).await {
+                        Some(servers) => reaches(&servers[0], &proxy).await,
                         None => false,
                     },
                 }

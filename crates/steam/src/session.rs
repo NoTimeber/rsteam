@@ -34,7 +34,7 @@ use crate::cs2::{self, Change};
 use crate::gc::{self, FromGc, Game, GcPacket, ToGc};
 use crate::shop::major::Tokens;
 use crate::shop::{AuthRequest, Line, REPLY_TIMEOUT, Wallet};
-use crate::transport::{ConnectError, Link, Proxy, connect};
+use crate::transport::{ConnectError, Link, Proxy};
 
 /// 登录时报给 Steam 的机器名(steam-vent 里写死的)
 pub const DEVICE_NAME: &str = "DESKTOP-VENT";
@@ -195,9 +195,9 @@ pub struct WebLogin {
 }
 
 pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Proxy>) -> Result<Online, Failure> {
-    let pick = async { cm::pick_server().await.map_err(|error| Failure::new(FailKind::Network, error.to_string())) };
-    let work = async |server: String| {
-        let (connection, link) = connect(&server, proxy).await?;
+    let pick = async { cm::pick_servers().await.map_err(|error| Failure::new(FailKind::Network, error.to_string())) };
+    let work = async |servers: Vec<String>| {
+        let (connection, link) = cm::connect_any(&servers, proxy).await?;
         // 登录回复之后马上就会来这些消息,要先订阅
         let profile: Events<_> = Box::pin(connection.on::<CMsgClientAccountInfo>());
         let wallet: Events<_> = Box::pin(connection.on::<CMsgClientWalletInfoUpdate>());
@@ -235,11 +235,11 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
 
 /// 登录时限从开始连接算起,等服务器列表的时间不算。
 async fn in_time<T>(
-    pick: impl Future<Output = Result<String, Failure>>,
-    work: impl AsyncFnOnce(String) -> Result<T, Failure>,
+    pick: impl Future<Output = Result<Vec<String>, Failure>>,
+    work: impl AsyncFnOnce(Vec<String>) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let server = pick.await?;
-    timeout(LOGIN_TIMEOUT, work(server)).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
+    let servers = pick.await?;
+    timeout(LOGIN_TIMEOUT, work(servers)).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
 }
 
 impl Online {
@@ -544,7 +544,7 @@ mod tests {
         let log_in = |wait, login| {
             let pick = async move {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
-                Ok(String::new())
+                Ok(Vec::new())
             };
             in_time(pick, async move |_| {
                 tokio::time::sleep(Duration::from_secs(login)).await;

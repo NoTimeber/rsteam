@@ -1,17 +1,26 @@
-//! 连接 Steam CM 服务器。目录服务连不上时退回 cm0(国内常见),和 Node 版的 cm-fallback.ts 一致。
+//! 连接 Steam CM 服务器。目录服务连不上时(国内常见)改用内置的几台。
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
+use steam_vent::connection::UnAuthenticatedConnection;
 use steam_vent::{ConnectionError, ServerDiscoveryError, ServerList};
 use tokio::sync::Mutex;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
-use crate::transport::{ConnectError, connect};
+use crate::transport::{ConnectError, Link, Proxy, connect};
 
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(8);
-const LOGON_TIMEOUT: Duration = Duration::from_secs(20);
-const FALLBACK_WS: &str = "cm0.steampowered.com:443";
+const LOGON_TIMEOUT: Duration = Duration::from_secs(45);
+/// 备用服务器,2026-12-28 从 Steam 自己的列表里挑的,每个机房一台。
+/// Node 版用的 cm0.steampowered.com 证书已经对不上了。
+const FALLBACK_WS: [&str; 5] = [
+    "cmp1-tyo3.steamserver.net:443",
+    "cmp1-lax1.steamserver.net:443",
+    "cmp1-sgp1.steamserver.net:443",
+    "cmp1-fra1.steamserver.net:443",
+    "cmp1-iad1.steamserver.net:443",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum CmError {
@@ -38,7 +47,7 @@ pub struct Probe {
 fn fallback_list() -> Result<ServerList, CmError> {
     // 只走 WebSocket;ServerList 要求 TCP 列表不为空,这个地址不会被用到
     let unused_tcp = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    Ok(ServerList::new(vec![unused_tcp], vec![FALLBACK_WS.to_owned()])?)
+    Ok(ServerList::new(vec![unused_tcp], FALLBACK_WS.map(str::to_owned).to_vec())?)
 }
 
 /// 取服务器列表;第二个值表示是否用了备用服务器。
@@ -54,7 +63,7 @@ pub async fn probe_anonymous() -> Result<Probe, CmError> {
     let started = Instant::now();
     let (servers, used_fallback) = server_list().await?;
     let login = async {
-        let (connection, link) = connect(&address_of(&servers), None).await?;
+        let (connection, link) = connect_any(&addresses(&servers, used_fallback), None).await?;
         Ok::<_, CmError>((connection.anonymous().await?, link))
     };
     let (connection, _link) = timeout(LOGON_TIMEOUT, login).await.map_err(|_| CmError::Timeout)??;
@@ -63,44 +72,103 @@ pub async fn probe_anonymous() -> Result<Probe, CmError> {
 
 /// 查到的列表用多久
 const LIST_TTL: Duration = Duration::from_secs(3600);
-/// 没查到时隔多久再查。这期间不重查,免得一批账号挨个排队等超时
-const RETRY_GAP: Duration = Duration::from_secs(300);
+/// 没查到就在后台重查,间隔翻倍
+const RETRY_FIRST: Duration = Duration::from_secs(5);
+const RETRY_MAX: Duration = Duration::from_secs(300);
 
-/// 记住的服务器列表,到 `refresh_at` 再重新查。
+/// 记住的服务器列表。
 struct Cached {
     list: ServerList,
+    is_fallback: bool,
     refresh_at: Instant,
+    /// 后台正在重查
+    refreshing: bool,
 }
 
-/// 取一台 CM 服务器(`host:port`),每次换一台。
+impl Cached {
+    fn found(list: ServerList) -> Self {
+        Self { list, is_fallback: false, refresh_at: Instant::now() + LIST_TTL, refreshing: false }
+    }
+}
+
+type Cache = Mutex<Option<Cached>>;
+
+/// 取要连的 CM 服务器(`host:port`),按顺序试,每次从下一台开始。用备用服务器时给全部,平时只给一台。
 ///
-/// 目录服务没回应时最多等 8 秒,同时来的都等这一次,不要算进登录时限。
-pub async fn pick_server() -> Result<String, CmError> {
-    static CACHE: Mutex<Option<Cached>> = Mutex::const_new(None);
+/// 只有第一次会等目录服务,最多 8 秒,同时来的都等这一次,不要算进登录时限。
+pub async fn pick_servers() -> Result<Vec<String>, CmError> {
+    static CACHE: Cache = Mutex::const_new(None);
     pick_from(&CACHE, ServerList::discover).await
 }
 
-/// 没查到就接着用上次的列表,从没查到过才用备用服务器。
-async fn pick_from(
-    cache: &Mutex<Option<Cached>>,
-    discover: impl AsyncFnOnce() -> Result<ServerList, ServerDiscoveryError>,
-) -> Result<String, CmError> {
-    let mut cache = cache.lock().await;
-    if let Some(cached) = &*cache
-        && Instant::now() < cached.refresh_at
-    {
-        return Ok(address_of(&cached.list));
-    }
-    let (list, keep) = match timeout(DISCOVER_TIMEOUT, discover()).await {
-        Ok(Ok(list)) => (list, LIST_TTL),
-        _ => match cache.take() {
-            Some(old) => (old.list, RETRY_GAP),
-            None => (fallback_list()?, RETRY_GAP),
+/// 先用手上的列表(旧的或备用的),重查放在后台。
+async fn pick_from<F>(
+    cache: &'static Cache,
+    discover: impl Fn() -> F + Send + Sync + 'static,
+) -> Result<Vec<String>, CmError>
+where
+    F: Future<Output = Result<ServerList, ServerDiscoveryError>> + Send + 'static,
+{
+    let mut slot = cache.lock().await;
+    let cached = match &mut *slot {
+        Some(cached) => {
+            if !cached.refreshing && Instant::now() >= cached.refresh_at {
+                cached.refreshing = true;
+                tokio::spawn(refresh(cache, discover, Duration::ZERO));
+            }
+            cached
+        }
+        None => match timeout(DISCOVER_TIMEOUT, discover()).await {
+            Ok(Ok(list)) => slot.insert(Cached::found(list)),
+            _ => {
+                let list = fallback_list()?;
+                tokio::spawn(refresh(cache, discover, RETRY_FIRST));
+                slot.insert(Cached { list, is_fallback: true, refresh_at: Instant::now(), refreshing: true })
+            }
         },
     };
-    let address = address_of(&list);
-    *cache = Some(Cached { list, refresh_at: Instant::now() + keep });
-    Ok(address)
+    Ok(addresses(&cached.list, cached.is_fallback))
+}
+
+/// 一直查到有结果为止,查到了换上新列表。
+async fn refresh<F>(cache: &'static Cache, discover: impl Fn() -> F, mut wait: Duration)
+where
+    F: Future<Output = Result<ServerList, ServerDiscoveryError>>,
+{
+    loop {
+        sleep(wait).await;
+        if let Ok(Ok(list)) = timeout(DISCOVER_TIMEOUT, discover()).await {
+            *cache.lock().await = Some(Cached::found(list));
+            return;
+        }
+        wait = (wait * 2).clamp(RETRY_FIRST, RETRY_MAX);
+    }
+}
+
+fn addresses(list: &ServerList, is_fallback: bool) -> Vec<String> {
+    if !is_fallback {
+        return vec![address_of(list)];
+    }
+    let all = FALLBACK_WS.map(|_| address_of(list)).to_vec();
+    // 正好转了一圈,多走一步,下次才从下一台开始
+    list.pick_ws();
+    all
+}
+
+/// 按顺序连,连不上就试下一台。代理的问题换服务器没用,直接返回。
+pub(crate) async fn connect_any(
+    servers: &[String],
+    proxy: Option<&Proxy>,
+) -> Result<(UnAuthenticatedConnection, Link), ConnectError> {
+    let mut last = ConnectError::Timeout;
+    for server in servers {
+        match connect(server, proxy).await {
+            Err(error @ ConnectError::Steam(_)) => last = error,
+            Err(error @ ConnectError::Timeout) if proxy.is_none() => last = error,
+            other => return other,
+        }
+    }
+    Err(last)
 }
 
 fn address_of(list: &ServerList) -> String {
@@ -110,57 +178,71 @@ fn address_of(list: &ServerList) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
-    use std::future::pending;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
     use super::*;
-
-    const FALLBACK: &str = "cm0.steampowered.com:443";
 
     fn one(address: &str) -> ServerList {
         ServerList::new(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))], vec![address.to_owned()]).unwrap()
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_silent_directory_is_asked_once_for_the_whole_batch() {
-        let (cache, asked, started) = (Mutex::new(None), Cell::new(0), Instant::now());
-        let pick = |delay| {
-            let (cache, asked) = (&cache, &asked);
-            async move {
-                tokio::time::sleep(delay).await;
-                pick_from(cache, async || {
-                    asked.set(asked.get() + 1);
-                    pending().await
-                })
-                .await
-                .unwrap()
-            }
-        };
-        let picked =
-            futures_util::future::join_all((0..10).map(|index| pick(Duration::from_millis(500) * index))).await;
-        assert!(picked.iter().all(|address| address == FALLBACK));
-        assert_eq!((asked.get(), started.elapsed().as_secs()), (1, 8));
-
-        // 5 分钟后才再查一次
-        pick(RETRY_GAP - Duration::from_secs(1)).await;
-        assert_eq!(asked.get(), 1);
-        pick(Duration::from_secs(1)).await;
-        assert_eq!(asked.get(), 2);
+    fn cache() -> &'static Cache {
+        Box::leak(Box::default())
     }
 
     #[tokio::test(start_paused = true)]
-    async fn an_old_list_is_better_than_the_fallback() {
-        let cache = Mutex::new(None);
-        let found = pick_from(&cache, async || Ok(one("old:443"))).await.unwrap();
-        assert_eq!(found, "old:443");
-        tokio::time::sleep(LIST_TTL).await;
-        let failed = pick_from(&cache, async || Err(ServerDiscoveryError::NoServers)).await.unwrap();
-        assert_eq!(failed, "old:443");
-        // 没到重查的时候不查,到了查得到就换新的
-        let early = pick_from(&cache, async || Ok(one("new:443"))).await.unwrap();
-        assert_eq!(early, "old:443");
-        tokio::time::sleep(RETRY_GAP).await;
-        let fresh = pick_from(&cache, async || Ok(one("new:443"))).await.unwrap();
-        assert_eq!(fresh, "new:443");
+    async fn a_silent_directory_holds_the_batch_up_once() {
+        let (cache, asked, started) = (cache(), Arc::new(AtomicU32::new(0)), Instant::now());
+        // 前两次没回应,第三次才有结果
+        let pick = async |delay| {
+            sleep(delay).await;
+            let asked = Arc::clone(&asked);
+            let discover = move || {
+                let nth = asked.fetch_add(1, Relaxed);
+                async move {
+                    if nth < 2 {
+                        sleep(DISCOVER_TIMEOUT * 9).await;
+                    }
+                    Ok(one("found:443"))
+                }
+            };
+            pick_from(cache, discover).await.unwrap()
+        };
+        let batch = (0..10).map(|index| pick(Duration::from_millis(500) * index));
+        let picked = futures_util::future::join_all(batch).await;
+        assert_eq!((asked.load(Relaxed), started.elapsed().as_secs()), (1, 8));
+        for (index, servers) in picked.iter().enumerate() {
+            // 每个账号从不同的一台开始,五台都在
+            assert_eq!(servers[0], FALLBACK_WS[index % FALLBACK_WS.len()]);
+            assert!(FALLBACK_WS.iter().all(|address| servers.iter().any(|server| server == address)));
+        }
+
+        // 5 秒后重查又等了 8 秒,再过 10 秒查到;期间来的不用等
+        let before = Instant::now();
+        assert_eq!(pick(Duration::from_secs(10)).await.len(), FALLBACK_WS.len());
+        assert_eq!(before.elapsed().as_secs(), 10);
+        assert_eq!(pick(Duration::from_secs(14)).await, ["found:443"]);
+        assert_eq!(asked.load(Relaxed), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_old_list_is_kept_until_a_new_one_is_found() {
+        let cache = cache();
+        let found = |address: &'static str| move || async move { Ok(one(address)) };
+        assert_eq!(pick_from(cache, found("old:443")).await.unwrap(), ["old:443"]);
+        sleep(LIST_TTL).await;
+        let up = Arc::new(AtomicU32::new(0));
+        let flaky = Arc::clone(&up);
+        let discover = move || {
+            let up = flaky.load(Relaxed) > 0;
+            async move { if up { Ok(one("new:443")) } else { Err(ServerDiscoveryError::NoServers) } }
+        };
+        assert_eq!(pick_from(cache, discover).await.unwrap(), ["old:443"]);
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(pick_from(cache, found("unused:443")).await.unwrap(), ["old:443"]);
+        up.store(1, Relaxed);
+        sleep(Duration::from_secs(20)).await;
+        assert_eq!(pick_from(cache, found("unused:443")).await.unwrap(), ["new:443"]);
     }
 }
