@@ -6,6 +6,7 @@ use std::time::Duration;
 use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Motion, Rect, Side, Ui, Window};
 use store::Store;
 
+use crate::TITLE;
 use crate::core::{Core, Event, Gc, Snapshot, Status};
 use crate::log::{Level, Log};
 use crate::logo;
@@ -93,7 +94,7 @@ impl ToolApp {
             #[cfg(test)]
             open_first: None,
         };
-        app.write(Level::Info, format!("Steam 工具台 v{} 已启动", env!("CARGO_PKG_VERSION")));
+        app.write(Level::Info, format!("{TITLE} v{} 已启动", env!("CARGO_PKG_VERSION")));
         if let Some(error) = &app.broken {
             app.log.push(Level::Error, format!("数据打不开：{error}"));
         }
@@ -250,7 +251,7 @@ impl ToolApp {
             ui.column().absolute().left(between(2.0, 8.0, open)).top(10).children(|ui| brand(ui, 28.0));
             ui.row().absolute().left(46).top(0).w(116).h(48).items_center().opacity(open * open).children(|ui| {
                 if open > 0.0 {
-                    ui.heading("Steam 工具台").truncate();
+                    ui.heading(TITLE).truncate();
                 }
             });
             let (label, icon) = if self.folded {

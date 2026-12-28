@@ -1,4 +1,4 @@
-# Steam 工具台(桌面版)
+# Rsteam
 
 用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 重写的 Steam 工具台,Windows 本地运行的单个 exe,不带 Node 和浏览器内核。功能从网页版 `steam-tools` 逐步迁移。
 

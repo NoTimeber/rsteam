@@ -18,8 +18,8 @@ fn main() {
     std::fs::write(&icon, ico()).unwrap();
     winresource::WindowsResource::new()
         .set_icon(icon.to_str().unwrap())
-        .set("ProductName", "Steam 工具台")
-        .set("FileDescription", "Steam 工具台")
+        .set("ProductName", "Rsteam")
+        .set("FileDescription", "Rsteam")
         .set_language(0x0804)
         .compile()
         .unwrap();

@@ -1,4 +1,4 @@
-//! Steam 工具台桌面版入口。
+//! Rsteam 入口。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
@@ -13,7 +13,8 @@ mod theme;
 
 use cpui::{Bitmap, Options};
 
-const TITLE: &str = "Steam 工具台";
+/// 软件的名字,也是窗口标题
+const TITLE: &str = "Rsteam";
 
 fn main() -> Result<(), cpui::Error> {
     let home = core::home();
