@@ -52,8 +52,7 @@ impl Vault {
         Ok(Self::new(&key))
     }
 
-    /// 只读已有的主密钥文件,不会生成。
-    pub fn from_file(file: &Path) -> Result<Self> {
+    fn from_file(file: &Path) -> Result<Self> {
         let text = fs::read_to_string(file)?;
         let key = decode_key(text.trim()).ok_or(Error::BadMasterKey)?;
         Ok(Self::new(&key))

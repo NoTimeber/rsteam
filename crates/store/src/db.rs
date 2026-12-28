@@ -1,4 +1,4 @@
-//! 打开数据库、执行迁移、读写 settings 表,以及从旧版复制数据。
+//! 打开数据库、执行迁移、读写 settings 表。
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -109,53 +109,5 @@ impl Store {
             params![key, serde_json::to_string(value)?, now_iso()],
         )?;
         Ok(())
-    }
-
-    /// 把旧版(Node 版)文件夹里的账号、分组、maFile、登录会话和代理复制进来。
-    /// 旧数据库只读打开,旧文件一个字节都不改;返回复制的账号数。
-    /// 这边必须还没有账号:免得把两份名单混在一起。
-    pub fn copy_from_old(&self, old_home: &Path) -> Result<usize> {
-        if !self.accounts()?.is_empty() {
-            return Err(Error::invalid("这里已经有账号了，只能在名单为空时从旧版复制"));
-        }
-        let (db_file, key_file) = (old_home.join("data").join(DB_FILE), old_home.join("secrets").join(KEY_FILE));
-        for file in [&db_file, &key_file] {
-            if !file.exists() {
-                return Err(Error::Missing(file.clone()));
-            }
-        }
-        let old_vault = Vault::from_file(&key_file)?;
-        let old = Connection::open_with_flags(&db_file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        old.busy_timeout(Duration::from_secs(5))?;
-        let old = Self { db: old, vault: old_vault };
-        if old.setting::<String>(KEY_ID)?.is_some_and(|id| id != old.vault.key_id()) {
-            return Err(Error::WrongMasterKey);
-        }
-        // 同一个读事务里读完,旧程序正在写也只会看到一个时刻的数据
-        let snapshot = old.db.unchecked_transaction()?;
-        let accounts = old.accounts()?;
-        let (groups, members) = (old.groups()?, old.group_members()?);
-        let proxies = old.proxies()?;
-        let mafiles = old.all_mafiles()?;
-        let sessions = old.all_sessions()?;
-        drop(snapshot);
-
-        self.transaction(|| {
-            self.write_accounts(&accounts)?;
-            for (position, group) in groups.iter().enumerate() {
-                self.insert_group(group, position)?;
-            }
-            for (key, group_id) in &members {
-                self.assign_one(key, group_id)?;
-            }
-            for (name, mafile) in &mafiles {
-                self.put_mafile(name, mafile)?;
-            }
-            for session in &sessions {
-                self.put_session(session)?;
-            }
-            self.set_proxies(&proxies)
-        })?;
-        Ok(accounts.len())
     }
 }

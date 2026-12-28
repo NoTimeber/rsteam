@@ -102,16 +102,6 @@ impl Store {
         let value: Value = serde_json::from_str(&self.vault.decrypt(&sealed, PURPOSE)?)?;
         Ok(Some(secrets_of(&value)))
     }
-
-    pub(crate) fn all_mafiles(&self) -> Result<Vec<(String, Value)>> {
-        let mut statement = self.db.prepare("SELECT account_name, data FROM mafiles")?;
-        let rows = statement
-            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(name, sealed)| Ok((name, serde_json::from_str(&self.vault.decrypt(&sealed, PURPOSE)?)?)))
-            .collect()
-    }
 }
 
 #[cfg(test)]

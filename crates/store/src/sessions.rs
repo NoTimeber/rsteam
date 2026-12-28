@@ -71,12 +71,6 @@ impl Store {
         Ok(serde_json::from_str(&self.vault.decrypt(sealed, PURPOSE)?)?)
     }
 
-    pub(crate) fn all_sessions(&self) -> Result<Vec<Session>> {
-        let mut statement = self.db.prepare("SELECT data FROM steam_sessions WHERE account_name <> ''")?;
-        let sealed = statement.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
-        sealed.iter().map(|sealed| self.open_session(sealed)).collect()
-    }
-
     pub fn put_session(&self, session: &Session) -> Result<()> {
         self.db.execute(
             "INSERT INTO steam_sessions (session_key, account_name, steam_id, data, updated_at) VALUES (?, ?, ?, ?, ?)

@@ -636,9 +636,8 @@ mod tests {
 
     #[test]
     fn every_dialog_opens() {
-        const DIALOGS: [(Page, &str); 11] = [
+        const DIALOGS: [(Page, &str); 10] = [
             (Page::Accounts, "import"),
-            (Page::Accounts, "copy-old"),
             (Page::Accounts, "import-csv"),
             (Page::Accounts, "new-group"),
             (Page::Accounts, "remove-group"),

@@ -60,11 +60,6 @@ pub struct CsvPlan {
 }
 
 #[derive(Default)]
-pub struct OldCopy {
-    home: Option<PathBuf>,
-}
-
-#[derive(Default)]
 pub struct NewGroup {
     name: String,
     /// 建好后移进去的账号
@@ -144,20 +139,11 @@ impl AccountsPage {
         if let Some([path]) = ui.file_dialog_result("export").map(<[PathBuf]>::to_vec).as_deref() {
             self.export(ui, cx, path);
         }
-        if let Some([path]) = ui.file_dialog_result("old-home").map(<[PathBuf]>::to_vec).as_deref() {
-            self.old_copy.home = Some(path.clone());
-        }
-        if let Some(home) = self.old_copy.home.take()
-            && let Some(count) = cx.change(ui, |store| store.copy_from_old(&home))
-        {
-            cx.done(ui, format!("已从网页版复制 {count} 个账号，网页版的文件没有改动"));
-        }
     }
 
     pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         self.import_dialog(ui, cx);
         self.csv_dialog(ui, cx);
-        self.copy_dialog(ui);
         self.new_group_dialog(ui, cx);
         self.confirm_dialog(ui, cx);
         self.proxy_dialog(ui, cx);
@@ -326,26 +312,6 @@ impl AccountsPage {
                 ui.toast(format_args!("已创建分组「{}」，移入 {} 个账户", group.name, names.len())).success();
             }
         }
-    }
-
-    fn copy_dialog(&mut self, ui: &mut Ui<'_>) {
-        ui.dialog("copy-old").title("从网页版复制").children(|ui| {
-            ui.column().w(440).gap(8).children(|ui| {
-                ui.text("会复制账号、分组、maFile、登录状态和代理设置。只读取网页版的文件，不会改动它们。");
-                ui.text("请选网页版所在的文件夹，也就是里面有 data 和 secrets 的那个。");
-                ui.alert("同一个账号不要在网页版和这里同时登录，Steam 可能会把其中一边顶下线。").warning();
-            });
-            ui.row().w_fill().gap(8).children(|ui| {
-                ui.spacer();
-                if ui.button("取消").outline().clicked() {
-                    ui.close_dialog("copy-old");
-                }
-                if ui.button("选文件夹…").primary().clicked() {
-                    ui.show_file_dialog("old-home", FileDialog::open_folder().title("选网页版所在的文件夹"));
-                    ui.close_dialog("copy-old");
-                }
-            });
-        });
     }
 
     fn confirm_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {

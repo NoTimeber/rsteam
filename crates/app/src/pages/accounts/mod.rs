@@ -16,7 +16,7 @@ use super::profile::ProfilePage;
 use crate::core::{Core, Event, Row, Status};
 use crate::money;
 use detail::DetailView;
-use dialogs::{Confirming, CsvPlan, NewGroup, OldCopy, ProxyForm, TextImport};
+use dialogs::{Confirming, CsvPlan, NewGroup, ProxyForm, TextImport};
 use groups::Groups;
 use history::HistoryPanel;
 use table::AccountTable;
@@ -70,7 +70,6 @@ pub struct AccountsPage {
     guard: (String, String),
     text_import: TextImport,
     csv: CsvPlan,
-    old_copy: OldCopy,
     new_group: NewGroup,
     removing: Vec<String>,
     removing_group: String,
@@ -256,14 +255,7 @@ impl AccountsPage {
     }
 
     fn welcome(&mut self, ui: &mut Ui<'_>) {
-        ui.empty("暂无账户")
-            .icon(IconName::Users)
-            .description("点右上角「导入账户」或「导入 maFile」添加，也可以把网页版里的账号复制过来。")
-            .children(|ui| {
-                if ui.button("从网页版复制").icon(IconName::Copy).outline().clicked() {
-                    ui.open_dialog("copy-old");
-                }
-            });
+        ui.empty("暂无账户").icon(IconName::Users).description("点右上角「导入账户」或「导入 maFile」添加。");
     }
 
     /// 有账号等验证码时,在上面填。几个都在等就一个个来。

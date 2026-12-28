@@ -1,4 +1,4 @@
-//! 用 Node 版自己的代码造一份假数据(tests/fixture,见 make-node-fixture.mjs),看这边能不能读。
+//! 数据格式和 Node 版相同:用它自己的代码造一份假数据(tests/fixture,见 make-node-fixture.mjs),看这边能不能直接打开。
 
 use std::path::PathBuf;
 
@@ -16,17 +16,13 @@ fn temp(name: &str) -> PathBuf {
 }
 
 #[test]
-fn copies_everything_from_the_node_version() {
-    let old = temp("old");
-    std::fs::create_dir_all(old.join("data")).unwrap();
-    std::fs::create_dir_all(old.join("secrets")).unwrap();
-    std::fs::copy(fixture().join("steam-tools.db"), old.join("data/steam-tools.db")).unwrap();
-    std::fs::copy(fixture().join("fake-master.key"), old.join("secrets/master.key")).unwrap();
-    let before = std::fs::read(old.join("data/steam-tools.db")).unwrap();
-
-    let store = Store::open(&temp("new")).unwrap();
-    assert_eq!(store.copy_from_old(&old).unwrap(), 2);
-    assert_eq!(std::fs::read(old.join("data/steam-tools.db")).unwrap(), before, "旧数据库不能改动");
+fn opens_data_from_the_node_version() {
+    let home = temp("node");
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    std::fs::create_dir_all(home.join("secrets")).unwrap();
+    std::fs::copy(fixture().join("steam-tools.db"), home.join("data/steam-tools.db")).unwrap();
+    std::fs::copy(fixture().join("fake-master.key"), home.join("secrets/master.key")).unwrap();
+    let store = Store::open(&home).unwrap();
 
     let accounts = store.accounts().unwrap();
     assert_eq!(accounts[0].name, "Fake_One");
@@ -38,11 +34,10 @@ fn copies_everything_from_the_node_version() {
     assert_eq!(store.group_members().unwrap()["fake_one"], group.id);
     assert_eq!(store.mafile_secrets("fake_one").unwrap().unwrap().identity_secret, "aWRlbnRpdHk=");
     assert_eq!(store.session("Fake_One").unwrap().unwrap().refresh_token, "假的.refresh.token");
+    assert_eq!(store.want_online().unwrap(), ["Fake_One"]);
     let proxies = store.proxies().unwrap();
     assert_eq!(proxies.proxies[0].password, "p:w");
     assert!(matches!(&proxies.accounts["fake2"], Binding::Bind { proxy_ids, .. } if proxy_ids.len() == 1));
-    assert!(store.want_online().unwrap().is_empty(), "复制后不自动登录");
-    assert!(matches!(store.copy_from_old(&old), Err(Error::Invalid(_))), "有账号时不能再复制");
 }
 
 #[test]
