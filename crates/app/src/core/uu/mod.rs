@@ -289,6 +289,12 @@ impl Core {
         View { accounts, loose, interval: state.interval.unwrap_or(INTERVAL) }
     }
 
+    /// 有账号开着自动发货。
+    pub fn delivering(&self) -> bool {
+        let state = self.shared.uu.state();
+        state.held.values().any(|held| held.view.job(Job::Cs2).on || held.view.job(Job::Tf2).on)
+    }
+
     /// 这次运行里拿到过网页登录。
     pub fn has_web(&self, key: &str) -> bool {
         self.shared.facts().get(key).is_some_and(|facts| facts.web.is_some())
@@ -509,7 +515,7 @@ impl Shared {
         if stop.is_cancelled() {
             return;
         }
-        // 软件马上要重启更新,这一轮不做了
+        // 软件马上要关闭或重启更新,这一轮不做了
         let Some(_working) = self.begin(job.label()) else { return };
         let mut before = String::new();
         self.show_uu(key, |view| {

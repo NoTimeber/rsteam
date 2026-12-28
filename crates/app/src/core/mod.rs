@@ -13,6 +13,7 @@ pub mod pool;
 pub mod profile;
 pub mod purchase;
 mod retry;
+pub mod single;
 pub mod update;
 pub mod uu;
 mod work;
@@ -53,6 +54,7 @@ const LOGIN_GAP: Duration = Duration::from_millis(500);
 const RESTORE_GAP: Duration = Duration::from_secs(3);
 /// 轮换代理检测时采样几次
 const ROTATING_SAMPLES: u32 = 3;
+const EXIT_WAIT: Duration = Duration::from_secs(2);
 const CHECKS_AT_ONCE: usize = 4;
 /// 同时查几件的行情,多了会被限流
 const QUOTES_AT_ONCE: usize = 2;
@@ -283,6 +285,15 @@ pub struct Core {
     quotes: Arc<Semaphore>,
 }
 
+impl Drop for Core {
+    /// 退出时不等画头像、读图片这类停不下来的活太久。
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_timeout(EXIT_WAIT);
+        }
+    }
+}
+
 /// 数据放在哪:exe 旁边;开发和测试时可以用环境变量改。
 pub fn home() -> PathBuf {
     if let Some(home) = std::env::var_os("STEAM_TOOLS_HOME") {
@@ -321,7 +332,8 @@ impl Core {
     }
 
     pub fn set_waker(&self, waker: impl FnOnce() -> Waker) {
-        self.shared.waker.get_or_init(waker);
+        let waker = self.shared.waker.get_or_init(waker);
+        self.shared.work.set_waker(waker);
     }
 
     pub fn drain(&self) -> Vec<Event> {

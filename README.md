@@ -20,6 +20,8 @@ cargo run -p steam --example probe   # 匿名连一次 Steam
 
 自动更新:软件打开时查一次 Release(包括预发布),用户点了更新才下载,按 GitHub 给的 SHA-256 核对后换掉 exe 并重启,原来的留作 `steam-tools-旧版.exe`。标签要是 `v0.2.0` 这样的三个数字才会被认出来。
 
+同一个数据文件夹只能开一个:开着时占住 `data/steam-tools.lock`,再打开会切到已经开着的窗口。数据分开的两份互不影响。
+
 `crates/steam/tests/vectors.json` 是用网页版依赖的 GC 库编码的假数据,用来核对 Rust 这边编码、解码是否一致;重新生成:
 
 ```powershell

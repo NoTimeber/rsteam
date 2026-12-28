@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cpui::{App, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Ui};
+use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Ui, Window};
 use store::Store;
 
 use crate::core::{Core, Event, Gc, Snapshot, Status};
@@ -11,6 +11,7 @@ use crate::log::{Level, Log};
 use crate::logo;
 use crate::memory;
 use crate::pages::buygame::BuyGamePage;
+use crate::pages::close::Closing;
 use crate::pages::list::{self, PAGES, Page};
 use crate::pages::purchase::PurchasePage;
 use crate::pages::update::Updates;
@@ -39,6 +40,7 @@ pub struct ToolApp {
     uu: UuPage,
     buygame: BuyGamePage,
     updates: Updates,
+    closing: Closing,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
     broken: Option<String>,
@@ -75,6 +77,7 @@ impl ToolApp {
             uu: UuPage::default(),
             buygame: BuyGamePage::default(),
             updates: Updates::default(),
+            closing: Closing::default(),
             probing: false,
             broken,
             #[cfg(test)]
@@ -334,9 +337,28 @@ impl App for ToolApp {
             self.content(ui);
             self.accounts.tidy(&mut self.core);
         });
-        let Self { core, data, statuses, gcs, log, updates, .. } = self;
-        updates.dialog(ui, &mut Cx { core, data, statuses, gcs, log });
+        let Self { core, data, statuses, gcs, log, updates, closing, .. } = self;
+        let mut cx = Cx { core, data, statuses, gcs, log };
+        updates.dialog(ui, &mut cx);
+        closing.dialog(ui, &mut cx);
         self.log.show(ui);
+    }
+
+    fn close_requested(&mut self, _window: Window) -> bool {
+        self.closing.requested(&self.core)
+    }
+
+    fn update(&mut self, app: &mut AppControl<'_>) {
+        if self.closing.finished(&self.core) {
+            // 最后的结果先收下,有的收到时才存盘
+            for event in self.core.drain() {
+                self.handle(event);
+            }
+            app.quit();
+        }
+        if app.windows().is_empty() {
+            app.quit();
+        }
     }
 }
 
@@ -353,6 +375,8 @@ mod tests {
 
     const GC_X: f32 = 755.0;
     const SIZE: (f32, f32) = (1180.0, 760.0);
+    /// 关闭提示里的「做完再关」
+    const WAIT_BUTTON: (f32, f32) = (784.0, 454.0);
 
     /// 一个不显示的窗口,可以点和打字。
     struct Window {
@@ -1393,6 +1417,60 @@ mod tests {
         window.shot("update-unreachable");
         send(&mut window, UpdateEvent::Checked(Ok(None)));
         window.shot("update-latest");
+    }
+
+    /// 有任务没做完时关窗口先问:做完再关、仍然关闭、取消。
+    #[test]
+    fn closing_waits_for_work() {
+        let ask = |window: &mut Window| {
+            let agreed = window.app.close_requested(cpui::Window::MAIN);
+            window.settle();
+            agreed
+        };
+        for (theme, look) in [(theme::themes().0, "light"), (theme::themes().1, "dark")] {
+            let mut window = Window::new(sample(), theme);
+            // 弹窗打开时整个窗口变暗
+            let plain = window.shot("close-none")[5];
+            let busy = window.app.core.pretend_working("买游戏");
+            let other = window.app.core.pretend_working("CS2上架");
+            assert!(!ask(&mut window));
+            assert!(plain != window.shot(&format!("close-asking-{look}"))[5]);
+            window.press(cpui::Key::Escape);
+            assert!(plain == window.shot("close-cancelled")[5], "按 Esc 是取消");
+            assert!(window.app.core.pretend_working("上架").is_some(), "取消后照常开始新的");
+
+            assert!(!ask(&mut window));
+            window.click(WAIT_BUTTON.0, WAIT_BUTTON.1);
+            window.shot(&format!("close-waiting-{look}"));
+            assert!(window.app.core.pretend_working("上架").is_none(), "不再开始新的");
+            assert!(!window.app.closing.finished(&window.app.core));
+            window.press(cpui::Key::Escape);
+            assert!(plain != window.shot("close-still-waiting")[5], "等的时候不会误取消");
+            drop((busy, other));
+            assert!(window.app.closing.finished(&window.app.core));
+        }
+        let mut window = Window::new(sample(), theme::themes().0);
+        assert!(ask(&mut window), "没有任务就直接关");
+    }
+
+    #[test]
+    fn closing_says_that_delivery_stops() {
+        let mut app = sample();
+        let token = store::UuToken::new("t", "7", "卖家", "", None);
+        app.core.store().save_uu_token(&token).unwrap();
+        app.core.store().save_uu_binding(&store::UuBinding::new("demo_user08", &token)).unwrap();
+        app.core.start_uu();
+        app.core.set_uu_job("demo_user08", crate::core::uu::Job::Tf2, true).unwrap();
+        let mut window = Window::new(app, theme::themes().0);
+        assert!(window.app.core.delivering());
+        let plain = window.shot("close-none");
+        assert!(!window.app.close_requested(cpui::Window::MAIN));
+        window.settle();
+        assert!(plain != window.shot("close-delivering"));
+        let busy = window.app.core.pretend_working("买游戏");
+        window.settle();
+        window.shot("close-delivering-busy");
+        drop(busy);
     }
 
     #[test]

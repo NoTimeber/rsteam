@@ -1,7 +1,9 @@
-//! 不能中途打断的活(付款、发货、上架这类)。换新版要重启,得等它们都做完。
+//! 不能中途打断的活(付款、发货、上架这类)。关软件、换新版要重启,都得等它们做完。
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+
+use cpui::Waker;
 
 use super::{Core, Shared};
 
@@ -9,12 +11,16 @@ use super::{Core, Shared};
 struct State {
     /// 正在做的活 → 有几件
     running: BTreeMap<&'static str, usize>,
-    /// 马上要重启,不再开始新的
+    /// 马上要关闭或重启,不再开始新的
     closed: bool,
 }
 
 #[derive(Default)]
-pub struct Work(Mutex<State>);
+pub struct Work {
+    state: Mutex<State>,
+    /// 都做完时叫醒界面:窗口最小化时不会自己重画
+    waker: OnceLock<Waker>,
+}
 
 /// 一件正在做的活,丢掉就是做完了。
 pub struct Busy {
@@ -24,10 +30,14 @@ pub struct Busy {
 
 impl Work {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// 要重启了就是 `None`,这时不能开始。
+    pub fn set_waker(&self, waker: &Waker) {
+        self.waker.get_or_init(|| waker.clone());
+    }
+
+    /// 要关了就是 `None`,这时不能开始。
     fn begin(self: &Arc<Self>, label: &'static str) -> Option<Busy> {
         let mut state = self.state();
         if state.closed {
@@ -40,8 +50,9 @@ impl Work {
     /// 没有活在做才关得上,关上后不再开始新的。
     fn close(&self) -> bool {
         let mut state = self.state();
-        state.closed = state.running.is_empty();
-        state.closed
+        let idle = state.running.is_empty();
+        state.closed |= idle;
+        idle
     }
 }
 
@@ -54,6 +65,11 @@ impl Drop for Busy {
                 state.running.remove(self.label);
             }
         }
+        let idle = state.running.is_empty();
+        drop(state);
+        if idle && let Some(waker) = self.work.waker.get() {
+            waker.wake();
+        }
     }
 }
 
@@ -64,7 +80,7 @@ impl Shared {
 }
 
 impl Core {
-    /// 同 `spawn`,做完之前不会为了更新重启。
+    /// 同 `spawn`,做完之前关软件会先问,也不会为了更新重启。
     pub(super) fn spawn_work(&mut self, label: &'static str, work: impl Future<Output = ()> + Send + 'static) {
         if let Some(busy) = self.shared.begin(label) {
             self.spawn(async move {
@@ -79,9 +95,14 @@ impl Core {
         self.shared.work.state().running.keys().copied().collect()
     }
 
-    /// 准备重启:有活在做就是 false。关上后要么重启,要么 [`Core::reopen_work`]。
+    /// 准备关闭或重启:有活在做就是 false。关上后要么退出,要么 [`Core::reopen_work`]。
     pub fn close_work(&self) -> bool {
         self.shared.work.close()
+    }
+
+    /// 不再开始新的,手上的接着做完。
+    pub fn drain_work(&self) {
+        self.shared.work.state().closed = true;
     }
 
     #[cfg(test)]
@@ -109,6 +130,11 @@ mod tests {
         assert!(work.close());
         assert!(work.begin("买游戏").is_none(), "关上后不能开始新的");
         work.state().closed = false;
-        assert!(work.begin("买游戏").is_some());
+        let one = work.begin("买游戏");
+        work.state().closed = true;
+        assert!(!work.close(), "手上的还没做完");
+        assert!(work.begin("上架").is_none(), "没关上也不能开始新的");
+        drop(one);
+        assert!(work.close());
     }
 }

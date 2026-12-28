@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod buygame;
+pub mod close;
 pub mod inventory;
 pub mod list;
 pub mod market;
