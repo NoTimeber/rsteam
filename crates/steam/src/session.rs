@@ -195,8 +195,8 @@ pub struct WebLogin {
 }
 
 pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Proxy>) -> Result<Online, Failure> {
-    let work = async {
-        let server = cm::pick_server().await.map_err(|error| Failure::new(FailKind::Network, error.to_string()))?;
+    let pick = async { cm::pick_server().await.map_err(|error| Failure::new(FailKind::Network, error.to_string())) };
+    let work = async |server: String| {
         let (connection, link) = connect(&server, proxy).await?;
         // 登录回复之后马上就会来这些消息,要先订阅
         let profile: Events<_> = Box::pin(connection.on::<CMsgClientAccountInfo>());
@@ -230,7 +230,16 @@ pub async fn log_in(account: &str, credentials: Credentials, proxy: Option<&Prox
         let (hello, tokens, pending) = (None, Tokens::default(), VecDeque::new());
         Ok(Online { connection, link, profile, wallet, logged_off, from_gc, playing: None, hello, tokens, pending })
     };
-    timeout(LOGIN_TIMEOUT, work).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
+    in_time(pick, work).await
+}
+
+/// 登录时限从开始连接算起,等服务器列表的时间不算。
+async fn in_time<T>(
+    pick: impl Future<Output = Result<String, Failure>>,
+    work: impl AsyncFnOnce(String) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let server = pick.await?;
+    timeout(LOGIN_TIMEOUT, work(server)).await.unwrap_or_else(|_| Err(Failure::new(FailKind::Network, "登录超时")))
 }
 
 impl Online {
@@ -529,6 +538,22 @@ fn random_session_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn waiting_for_a_server_is_not_login_time() {
+        let log_in = |wait, login| {
+            let pick = async move {
+                tokio::time::sleep(Duration::from_secs(wait)).await;
+                Ok(String::new())
+            };
+            in_time(pick, async move |_| {
+                tokio::time::sleep(Duration::from_secs(login)).await;
+                Ok(())
+            })
+        };
+        assert!(log_in(80, 40).await.is_ok());
+        assert_eq!(log_in(0, 46).await.unwrap_err().kind, FailKind::Network);
+    }
 
     #[test]
     fn only_account_problems_stop_retrying() {
