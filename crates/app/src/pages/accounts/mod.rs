@@ -16,6 +16,7 @@ use super::profile::ProfilePage;
 use crate::core::{Core, Event, Row, Status};
 use crate::money;
 use detail::DetailView;
+pub(super) use dialogs::import_mafiles;
 use dialogs::{Confirming, CsvPlan, NewGroup, ProxyForm, TextImport};
 use groups::Groups;
 use history::HistoryPanel;

@@ -145,6 +145,71 @@ fn usable_token(token: &str) -> bool {
     })
 }
 
+impl Shared {
+    /// 登录一次:先用保存的令牌,失效了再用密码。`typed` 是另外填的密码,填了就只用它,账号也可以不在名单里。
+    /// 代理限制了登录速度、要排队时调一次 `queued`。
+    pub(super) async fn sign_on(
+        &self,
+        name: &str,
+        code: String,
+        typed: &str,
+        queued: impl FnOnce(),
+    ) -> Result<Online, Failure> {
+        let refuse = |text: String| Failure { kind: FailKind::Account, text };
+        let no_proxy = |text: String| Failure { kind: FailKind::NoProxy, text };
+        let proxy = self.proxy_for(name).map_err(no_proxy)?;
+        if let Some((proxy, _)) = &proxy {
+            let limit = || {
+                let config = self.store().proxies().ok();
+                config.and_then(|config| Some(config.find(&proxy.id)?.logins_per_minute)).unwrap_or(0)
+            };
+            self.pool.login_turn(&proxy.id, limit, queued).await;
+        }
+        let proxy = proxy.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
+
+        let (password, shared_secret, token) = {
+            let store = self.store();
+            let broken = |error: store::Error| refuse(error.to_string());
+            let account =
+                store.accounts().map_err(broken)?.into_iter().find(|account| account.key() == account_key(name));
+            let account = match account {
+                None if typed.is_empty() => return Err(refuse("账号不在名单里".to_owned())),
+                account => account.unwrap_or_default(),
+            };
+            let secrets = store.mafile_secrets(name).map_err(broken)?.unwrap_or_default();
+            let saved = store.session(name).map_err(broken)?.unwrap_or_default().refresh_token;
+            let token = [saved, secrets.refresh_token].into_iter().find(|token| usable_token(token));
+            let secret = if secrets.shared_secret.is_empty() { account.shared_secret } else { secrets.shared_secret };
+            if typed.is_empty() { (account.password, secret, token) } else { (typed.to_owned(), secret, None) }
+        };
+        if let Some(token) = token.filter(|_| code.is_empty()) {
+            match log_in(name, Credentials::Token(token), proxy.as_ref()).await {
+                Err(failure) if failure.kind == FailKind::TokenRejected && !password.is_empty() => {
+                    self.log(Level::Info, format!("{name}：登录令牌已失效，改用密码登录"));
+                }
+                other => return other,
+            }
+        }
+        if password.is_empty() {
+            return Err(refuse("没有密码，也没有能用的登录令牌".to_owned()));
+        }
+        let given = !code.is_empty();
+        let code = if given { code } else { totp::auth_code(&shared_secret, totp::now()).unwrap_or_default() };
+        let generated = !given && !code.is_empty();
+        let credentials = |code| Credentials::Password { password: password.clone(), code };
+        match log_in(name, credentials(code), proxy.as_ref()).await {
+            Err(failure) if failure.kind == FailKind::WrongCode && generated => {
+                // 刚好换码,或这个码刚用过:等下一个再试一次
+                let left = totp::PERIOD - totp::now() % totp::PERIOD + 1;
+                sleep(Duration::from_secs(left as u64)).await;
+                let next = totp::auth_code(&shared_secret, totp::now()).unwrap_or_default();
+                log_in(name, credentials(next), proxy.as_ref()).await
+            }
+            other => other,
+        }
+    }
+}
+
 enum End {
     /// 用户登出
     Stopped,
@@ -414,56 +479,8 @@ impl Task {
         }
     }
 
-    /// 登录一次:先用保存的令牌,失效了再用密码。
     async fn attempt(&self, code: String) -> Result<Online, Failure> {
-        let refuse = |text: String| Failure { kind: FailKind::Account, text };
-        let no_proxy = |text: String| Failure { kind: FailKind::NoProxy, text };
-        let proxy = self.shared.proxy_for(&self.name).map_err(no_proxy)?;
-        if let Some((proxy, _)) = &proxy {
-            let limit = || {
-                let config = self.shared.store().proxies().ok();
-                config.and_then(|config| Some(config.find(&proxy.id)?.logins_per_minute)).unwrap_or(0)
-            };
-            self.shared.pool.login_turn(&proxy.id, limit, || self.status(Status::Queued)).await;
-        }
-        let proxy = proxy.map(|(proxy, slot)| pool::endpoint(&proxy, slot.index));
-
-        let (password, shared_secret, token) = {
-            let store = self.shared.store();
-            let broken = |error: store::Error| refuse(error.to_string());
-            let account = store.accounts().map_err(broken)?.into_iter().find(|account| account.key() == self.key);
-            let account = account.ok_or_else(|| refuse("账号不在名单里了".to_owned()))?;
-            let secrets = store.mafile_secrets(&self.name).map_err(broken)?.unwrap_or_default();
-            let saved = store.session(&self.name).map_err(broken)?.unwrap_or_default().refresh_token;
-            let token = [saved, secrets.refresh_token].into_iter().find(|token| usable_token(token));
-            let secret = if secrets.shared_secret.is_empty() { account.shared_secret } else { secrets.shared_secret };
-            (account.password, secret, token)
-        };
-        if let Some(token) = token.filter(|_| code.is_empty()) {
-            match log_in(&self.name, Credentials::Token(token), proxy.as_ref()).await {
-                Err(failure) if failure.kind == FailKind::TokenRejected && !password.is_empty() => {
-                    self.log(Level::Info, "登录令牌已失效，改用密码登录");
-                }
-                other => return other,
-            }
-        }
-        if password.is_empty() {
-            return Err(refuse("没有密码，也没有能用的登录令牌".to_owned()));
-        }
-        let given = !code.is_empty();
-        let code = if given { code } else { totp::auth_code(&shared_secret, totp::now()).unwrap_or_default() };
-        let generated = !given && !code.is_empty();
-        let credentials = |code| Credentials::Password { password: password.clone(), code };
-        match log_in(&self.name, credentials(code), proxy.as_ref()).await {
-            Err(failure) if failure.kind == FailKind::WrongCode && generated => {
-                // 刚好换码,或这个码刚用过:等下一个再试一次
-                let left = totp::PERIOD - totp::now() % totp::PERIOD + 1;
-                sleep(Duration::from_secs(left as u64)).await;
-                let next = totp::auth_code(&shared_secret, totp::now()).unwrap_or_default();
-                log_in(&self.name, credentials(next), proxy.as_ref()).await
-            }
-            other => other,
-        }
+        self.shared.sign_on(&self.name, code, "", || self.status(Status::Queued)).await
     }
 
     async fn hold(&self, mut online: Online) -> End {

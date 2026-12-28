@@ -2,6 +2,7 @@
 //! 数据库结构和密文格式与 Node 版相同,旧数据可以直接复制过来用。
 
 mod accounts;
+mod codes;
 mod csv;
 mod db;
 mod groups;
@@ -18,6 +19,7 @@ mod vault;
 use std::path::PathBuf;
 
 pub use accounts::{Account, account_key};
+pub use codes::{UnsureCode, code_key};
 pub use csv::{ExportRow, accounts_to_csv, parse_accounts_csv, text_cell};
 pub use db::Store;
 pub use groups::Group;

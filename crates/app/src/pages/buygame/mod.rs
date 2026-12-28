@@ -13,7 +13,7 @@ use crate::money;
 
 /// 左边导航的宽度,含分隔线
 const SIDEBAR: f32 = 209.0;
-const THREADS: [(usize, &str); 10] =
+pub(super) const THREADS: [(usize, &str); 10] =
     [(1, "1"), (2, "2"), (3, "3"), (4, "4"), (5, "5"), (6, "6"), (7, "7"), (8, "8"), (9, "9"), (10, "10")];
 const CONFIRM: &str = "buy-games";
 /// 确认框里一行最多列几个账号

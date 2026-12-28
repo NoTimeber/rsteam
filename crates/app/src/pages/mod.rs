@@ -12,6 +12,7 @@ pub mod purchase;
 pub mod stock;
 pub mod update;
 pub mod uu;
+pub mod wallet;
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};

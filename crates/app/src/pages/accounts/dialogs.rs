@@ -482,21 +482,24 @@ fn confirmation(ui: &mut Ui<'_>, item: &Confirmation, picked: &mut BTreeSet<Stri
     });
 }
 
-fn import_mafiles(ui: &mut Ui<'_>, cx: &mut Cx<'_>, paths: &[PathBuf]) {
-    let mut done = 0;
+/// 返回导入成功的账号名和文件里带的密码(一般没有)。
+pub fn import_mafiles(ui: &mut Ui<'_>, cx: &mut Cx<'_>, paths: &[PathBuf]) -> Vec<(String, String)> {
+    let mut done = Vec::new();
     for path in paths {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let result = read_text(path).and_then(|text| {
             let (name, value) = mafile::parse(&text).map_err(|error| format!("{file}：{error}"))?;
-            cx.core.store().import_mafile(&name, &value).map_err(|error| format!("{file}：{error}"))
+            cx.core.store().import_mafile(&name, &value).map_err(|error| format!("{file}：{error}"))?;
+            Ok((name, value["password"].as_str().unwrap_or_default().to_owned()))
         });
         match result {
-            Ok(()) => done += 1,
+            Ok(account) => done.push(account),
             Err(error) => cx.failed(ui, error),
         }
     }
     cx.reload();
-    if done > 0 {
-        cx.done(ui, format!("已导入 {done} 个 maFile"));
+    if !done.is_empty() {
+        cx.done(ui, format!("已导入 {} 个 maFile", done.len()));
     }
+    done
 }

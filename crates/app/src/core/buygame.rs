@@ -153,7 +153,7 @@ impl Shared {
     }
 
     /// 用账号的网页登录和代理结算;另外返回用的 cookie。
-    async fn checkout(&self, name: &str) -> Result<(Checkout, String), String> {
+    pub(super) async fn checkout(&self, name: &str) -> Result<(Checkout, String), String> {
         let session = self.web_session(name).await?;
         let proxy = self.web_proxy(name).await?;
         Ok((Checkout::new(proxy.as_ref(), &session.cookie_header)?, session.cookie_header))
@@ -254,7 +254,7 @@ impl Shared {
     }
 
     /// 登录好、拿到令牌的结算;商店不认旧的网页登录时换一次新的。
-    async fn sign_in(&self, name: &str) -> Result<(Checkout, String), String> {
+    pub(super) async fn sign_in(&self, name: &str) -> Result<(Checkout, String), String> {
         let (checkout, cookie) = self.checkout(name).await?;
         let renew = async |error: String| {
             self.log(Level::Warn, format!("{name}：没取到商店令牌（{error}），换一次网页登录再试"));

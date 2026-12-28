@@ -80,15 +80,15 @@ pub enum Paid {
 }
 
 /// 三个网站的地址,测试时换成本机的。
-struct Sites {
-    store: String,
+pub(crate) struct Sites {
+    pub(crate) store: String,
     api: String,
     checkout: String,
 }
 
 pub struct Checkout {
-    client: Client,
-    sites: Sites,
+    pub(crate) client: Client,
+    pub(crate) sites: Sites,
     cookies: Vec<(String, String)>,
     poll_gap: Duration,
 }
@@ -112,7 +112,7 @@ impl Reply {
 }
 
 /// 数字有时写成字符串。
-fn number(value: &Value) -> Option<i64> {
+pub(crate) fn number(value: &Value) -> Option<i64> {
     match value {
         Value::String(text) => text.trim().parse().ok(),
         value => value.as_i64().or_else(|| value.as_f64().map(|value| value.round() as i64)),
@@ -242,15 +242,19 @@ impl Checkout {
         }
     }
 
-    fn cookie(&self, name: &str) -> &str {
+    pub(crate) fn cookie_header(&self) -> String {
+        let cookies: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        cookies.join("; ")
+    }
+
+    pub(crate) fn cookie(&self, name: &str) -> &str {
         self.cookies.iter().find(|(known, _)| known == name).map_or("", |(_, value)| value)
     }
 
     async fn ask(&self, method: Method, url: &str, form: Option<String>, referer: &str) -> reqwest::Result<Reply> {
         let mut request = self.client.request(method, url).header("Accept", "application/json, text/plain, */*");
         if !self.cookies.is_empty() {
-            let cookies: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
-            request = request.header("Cookie", cookies.join("; "));
+            request = request.header("Cookie", self.cookie_header());
         }
         if !referer.is_empty() {
             request = request.header("Origin", &self.sites.checkout).header("Referer", referer);
@@ -296,9 +300,8 @@ impl Checkout {
         let bad = |error: url::ParseError| error.to_string();
         let mut url = Url::parse(&format!("{}/pointssummary/ajaxgetasyncconfig", self.sites.store)).map_err(bad)?;
         for _ in 0..REDIRECTS {
-            let cookies: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
             let request = self.client.get(url.clone()).header("Accept", "application/json, text/plain, */*");
-            let reply = request.header("Cookie", cookies.join("; ")).send().await;
+            let reply = request.header("Cookie", self.cookie_header()).send().await;
             let reply = reply.map_err(|error| web::explain(&error))?;
             for cookie in reply.headers().get_all(SET_COOKIE) {
                 if let Ok(cookie) = cookie.to_str() {
@@ -346,7 +349,7 @@ impl Checkout {
         }
         match self.cookie_token() {
             Some(token) => Ok((self, token)),
-            None => Err(format!("没取到商店令牌：{error}，请重新登录这个账号后再买")),
+            None => Err(format!("没取到商店令牌：{error}，请重新登录这个账号后再试")),
         }
     }
 

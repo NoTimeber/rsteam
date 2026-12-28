@@ -16,6 +16,7 @@ mod retry;
 pub mod single;
 pub mod update;
 pub mod uu;
+pub mod wallet;
 mod work;
 
 use std::collections::HashMap;
@@ -47,6 +48,7 @@ use purchase::PurchaseEvent;
 use retry::Comeback;
 use update::UpdateEvent;
 use uu::UuEvent;
+use wallet::WalletEvent;
 use work::Work;
 
 /// 批量登录时账号之间隔多久(毫秒,最少和最多),每次随机
@@ -137,6 +139,7 @@ pub enum Event {
     Purchase(PurchaseEvent),
     Uu(UuEvent),
     BuyGame(GameEvent),
+    Wallet(WalletEvent),
     Profile(ProfileEvent),
     Update(UpdateEvent),
 }

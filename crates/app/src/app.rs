@@ -17,6 +17,7 @@ use crate::pages::list::{self, PAGES, Page};
 use crate::pages::purchase::PurchasePage;
 use crate::pages::update::Updates;
 use crate::pages::uu::UuPage;
+use crate::pages::wallet::WalletPage;
 use crate::pages::{Cx, accounts::AccountsPage, inventory::InventoryPage, market::MarketPage, proxies::ProxiesPage};
 
 const APPEARANCES: [(Appearance, &str); 3] =
@@ -48,6 +49,7 @@ pub struct ToolApp {
     purchase: PurchasePage,
     uu: UuPage,
     buygame: BuyGamePage,
+    wallet: WalletPage,
     updates: Updates,
     closing: Closing,
     probing: bool,
@@ -87,6 +89,7 @@ impl ToolApp {
             purchase: PurchasePage::default(),
             uu: UuPage::default(),
             buygame: BuyGamePage::default(),
+            wallet: WalletPage::default(),
             updates: Updates::default(),
             closing: Closing::default(),
             probing: false,
@@ -106,10 +109,11 @@ impl ToolApp {
         if self.broken.is_none() {
             self.core.restore();
             self.core.start_uu();
-            let Self { core, data, statuses, gcs, log, buygame, purchase, .. } = self;
+            let Self { core, data, statuses, gcs, log, buygame, purchase, wallet, .. } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
             buygame.restore(&mut cx);
             purchase.restore(&mut cx);
+            wallet.restore(&mut cx);
         }
         // 数据打不开时也查:新版本可能就是来修这个的
         let Self { core, data, statuses, gcs, log, updates, .. } = self;
@@ -181,6 +185,10 @@ impl ToolApp {
             Event::BuyGame(event) => {
                 let Self { core, data, statuses, gcs, log, buygame, .. } = self;
                 buygame.handle(event, &mut Cx { core, data, statuses, gcs, log });
+            }
+            Event::Wallet(event) => {
+                let Self { core, data, statuses, gcs, log, wallet, .. } = self;
+                wallet.handle(event, &mut Cx { core, data, statuses, gcs, log });
             }
             Event::Update(event) => {
                 let Self { core, data, statuses, gcs, log, updates, .. } = self;
@@ -281,6 +289,7 @@ impl ToolApp {
         let gained = NAV.0 - between(NAV.1, NAV.0, open);
         self.accounts.set_gained(gained);
         self.buygame.gained = gained;
+        self.wallet.gained = gained;
         let entry = list::find(self.page);
         if self.page == Page::BuyGame && self.broken.is_none() {
             let Self { core, data, statuses, gcs, log, buygame, .. } = self;
@@ -296,6 +305,7 @@ impl ToolApp {
                 | Page::Purchase
                 | Page::Uu
                 | Page::BuyGame
+                | Page::Wallet
         ) {
             if let Some(error) = &self.broken {
                 ui.column().fill().p(24).gap(16).children(|ui| {
@@ -305,7 +315,20 @@ impl ToolApp {
                 return;
             }
             let Self {
-                core, data, statuses, gcs, log, accounts, proxies, inventory, market, purchase, uu, page, ..
+                core,
+                data,
+                statuses,
+                gcs,
+                log,
+                accounts,
+                proxies,
+                inventory,
+                market,
+                purchase,
+                uu,
+                wallet,
+                page,
+                ..
             } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
             match page {
@@ -315,6 +338,7 @@ impl ToolApp {
                 Page::Market => market.show(ui, &mut cx),
                 Page::Purchase => purchase.show(ui, &mut cx),
                 Page::Uu => uu.show(ui, &mut cx),
+                Page::Wallet => wallet.show(ui, &mut cx),
                 _ => proxies.show(ui, &mut cx),
             }
             return;
@@ -1208,6 +1232,76 @@ mod tests {
         window.click(1225.0, 264.0);
         assert_eq!(window.app.buygame.state(), (0, 0));
         assert!(window.app.core.unsure_payments().unwrap().is_empty());
+    }
+
+    #[test]
+    fn redeeming_codes_shows_the_form_and_results() {
+        let (light, dark) = theme::themes();
+        let mut empty = Window::new(ToolApp::new(Store::in_memory()), light);
+        empty.app.page = Page::Wallet;
+        empty.settle();
+        let mut seen = vec![empty.shot("wallet-empty")];
+        for (theme, size, look) in [(light, (1300.0, 900.0), "wide"), (dark, (1040.0, 1300.0), "tall")] {
+            let mut app = sample();
+            app.page = Page::Wallet;
+            app.wallet.put_text("demo_user01\ndemo_user02----fake", "AAAAA-BBBBB-CCCCC\nDDDDD-EEEEE-FFFFF");
+            let mut window = Window::sized(app, theme, size);
+            seen.push(window.shot(&format!("wallet-form-{look}")));
+            window.app.wallet.put_results();
+            let unsure = crate::core::wallet::State::Unsure("超时".into());
+            window.app.handle(Event::Wallet(crate::core::wallet::WalletEvent::Progress(2, unsure)));
+            window.settle();
+            seen.push(window.shot(&format!("wallet-results-{look}")));
+        }
+        let count = seen.len();
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), count);
+    }
+
+    /// 对不上的一条都不兑;能对上的才开始,完整的充值码不进日志。
+    #[test]
+    fn codes_are_redeemed_only_when_every_line_matches() {
+        let mut app = ToolApp::new(Store::in_memory());
+        app.page = Page::Wallet;
+        app.wallet.put_text("nobody\n\nnobody2", "AAAAA-BBBBB-CCCCC\nDDDDD-EEEEE-FFFFF");
+        let mut window = Window::sized(app, theme::themes().0, (1300.0, 900.0));
+        window.click(1230.0, 48.0);
+        let (count, _, problem) = window.app.wallet.state();
+        assert!(count == 0 && problem.contains("第 2 行") && problem.contains("第 3 行"), "{problem}");
+        window.shot("wallet-problem");
+
+        window.app.wallet.put_text("nobody\nnobody2", "AAAAA-BBBBB-CCCCC\nDDDDD-EEEEE-FFFFF");
+        window.settle();
+        window.click(1230.0, 48.0);
+        assert_eq!(window.app.wallet.state(), (2, 0, ""));
+        window.wait(|app| !app.wallet.is_running());
+        window.shot("wallet-failed");
+        let log: Vec<String> = window.app.log.about("nobody").map(|(line, _)| line.text.clone()).collect();
+        assert!(log.iter().any(|text| text.contains("尾号 CCCC")), "{log:?}");
+        assert!(!log.iter().any(|text| text.contains("AAAAA") || text.contains("DDDDD")));
+    }
+
+    /// 上次关软件前没核实的充值码,重开后还在,点了「我已核实」才没有。
+    #[test]
+    fn unsure_codes_survive_a_restart() {
+        let mut app = sample();
+        let code = store::UnsureCode {
+            name: "demo_user03".into(),
+            code: "AAAAA-BBBBB-CCCCC".into(),
+            reason: "超时".into(),
+            at: 1_766_800_000,
+        };
+        app.core.store().save_unsure_code(code).unwrap();
+        let ToolApp { core, data, statuses, gcs, log, wallet, .. } = &mut app;
+        wallet.restore(&mut Cx { core, data, statuses, gcs, log });
+        app.page = Page::Wallet;
+        let mut window = Window::sized(app, theme::themes().0, (1300.0, 900.0));
+        assert_eq!(window.app.wallet.state().1, 1);
+        window.shot("wallet-restored");
+        window.click(1225.0, 574.0);
+        assert_eq!(window.app.wallet.state().1, 0);
+        assert!(window.app.core.unsure_codes().unwrap().is_empty());
     }
 
     fn with_purchase(theme: Theme, size: (f32, f32)) -> Window {

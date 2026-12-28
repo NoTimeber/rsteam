@@ -13,6 +13,7 @@ pub mod market;
 pub mod offer;
 pub mod profile;
 pub mod rates;
+pub mod redeem;
 pub mod session;
 pub mod shop;
 pub mod totp;
