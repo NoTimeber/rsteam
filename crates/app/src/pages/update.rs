@@ -103,8 +103,8 @@ impl Updates {
         }
     }
 
-    /// 侧边栏最下面,版本号上面;没有新版本就不占地方。侧边栏收起时(`folded`)只有图标。
-    pub fn sidebar(&mut self, ui: &mut Ui<'_>, folded: bool) {
+    /// 侧边栏最下面,版本号上面;没有新版本就不占地方。`open` 是侧边栏展开了多少,收起时(0)只有图标。
+    pub fn sidebar(&mut self, ui: &mut Ui<'_>, open: f32) {
         let Some(found) = &self.found else { return };
         if std::mem::take(&mut self.announce) {
             ui.toast(format_args!("有新版本 {}，点左下角更新", found.version));
@@ -114,15 +114,12 @@ impl Updates {
             Stage::Ready => "重启完成更新".to_owned(),
             _ => format!("更新到 {}", found.version),
         };
-        if folded {
-            let button = ui.button(&label).icon(IconName::Refresh).icon_only().small().outline();
-            if button.tooltip(&label).clicked() {
-                ui.open_dialog(DIALOG);
-            }
-            return;
-        }
-        ui.row().w_fill().px(8).children(|ui| {
-            if ui.button(label).icon(IconName::Refresh).small().outline().clicked() {
+        // 途中淡出再淡入,换成另一种样子
+        let shown = (2.0 * open - 1.0).abs();
+        ui.row().w_fill().px(if open < 0.5 { 2 } else { 8 }).opacity(shown).children(|ui| {
+            let button = ui.button(&label).icon(IconName::Refresh).small().outline();
+            let button = if open < 0.5 { button.icon_only().tooltip(&label) } else { button };
+            if button.clicked() {
                 ui.open_dialog(DIALOG);
             }
         });

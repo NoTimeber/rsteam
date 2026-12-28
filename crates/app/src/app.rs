@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Side, Ui, Window};
+use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Motion, Rect, Side, Ui, Window};
 use store::Store;
 
 use crate::core::{Core, Event, Gc, Snapshot, Status};
@@ -25,6 +25,8 @@ const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 
 /// 侧边栏展开和收起时的宽度
 const NAV: (f32, f32) = (208.0, 48.0);
+/// 收起、展开用的秒数
+const FOLD_SECONDS: f32 = 0.2;
 const FOLDED_KEY: &str = "sidebar-folded";
 
 pub struct ToolApp {
@@ -208,53 +210,58 @@ impl ToolApp {
         }
     }
 
-    fn sidebar(&mut self, ui: &mut Ui<'_>) {
-        if self.folded {
-            return self.icons(ui);
-        }
-        ui.column().w(NAV.0).h_fill().p(8).gap(2).bg_surface().children(|ui| {
-            ui.row().w_fill().pl(8).py(10).items_center().children(|ui| {
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    brand(ui, 28.0);
-                    ui.heading("Steam 工具台").truncate();
-                });
-                self.fold_button(ui, "收起侧边栏", IconName::Sidebar);
-            });
+    /// `open` 从 0(只剩图标)到 1(完全展开),收起、展开的动画途中是中间值。
+    /// 图标的横向位置始终不变,只有宽度、文字和分栏标题跟着变。
+    fn sidebar(&mut self, ui: &mut Ui<'_>, open: f32) {
+        let width = between(NAV.1, NAV.0, open);
+        ui.column().w(width).h_fill().p(8).gap(2).overflow_hidden().bg_surface().children(|ui| {
+            self.nav_head(ui, open, width);
             let mut group = "";
             for entry in &PAGES {
                 if entry.group != group {
+                    let first = group.is_empty();
                     group = entry.group;
-                    ui.sidebar_label(group);
+                    nav_group(ui, group, open, first);
                 }
-                ui.sidebar_item(&mut self.page, entry.page, entry.label).icon(entry.icon);
+                ui.stack().w_fill().children(|ui| {
+                    let item = ui.sidebar_item(&mut self.page, entry.page, "").icon(entry.icon).aria_label(entry.label);
+                    let item = item.response();
+                    if self.folded {
+                        ui.tooltip_with(&item, entry.label).side(Side::Right);
+                    }
+                    nav_text(ui, open, 32.0, |ui| {
+                        ui.text(entry.label);
+                    });
+                });
             }
             ui.spacer();
-            self.updates.sidebar(ui, false);
-            ui.row().w_fill().px(8).py(6).children(|ui| {
-                ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).muted();
+            self.updates.sidebar(ui, open);
+            ui.stack().w_fill().h(32.0 * open).overflow_hidden().children(|ui| {
+                nav_text(ui, open, 8.0, |ui| {
+                    ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).muted();
+                });
             });
         });
     }
 
-    /// 收起来的侧边栏:只有图标,鼠标停在上面显示页面名。
-    fn icons(&mut self, ui: &mut Ui<'_>) {
-        ui.column().w(NAV.1).h_fill().p(8).gap(2).items_center().bg_surface().children(|ui| {
-            ui.column().py(10).gap(8).items_center().children(|ui| {
-                brand(ui, 28.0);
-                self.fold_button(ui, "展开侧边栏", IconName::SidebarCollapsed);
-            });
-            let mut group = PAGES[0].group;
-            for entry in &PAGES {
-                if entry.group != group {
-                    group = entry.group;
-                    ui.column().w_fill().py(5).children(|ui| ui.separator());
+    /// 图标、名字和收起按钮。收起后按钮挪到图标下面。
+    fn nav_head(&mut self, ui: &mut Ui<'_>, open: f32, width: f32) {
+        ui.stack().w_fill().h(between(78.0, 48.0, open)).children(|ui| {
+            ui.column().absolute().left(between(2.0, 8.0, open)).top(10).children(|ui| brand(ui, 28.0));
+            ui.row().absolute().left(46).top(0).w(116).h(48).items_center().opacity(open * open).children(|ui| {
+                if open > 0.0 {
+                    ui.heading("Steam 工具台").truncate();
                 }
-                let item = ui.sidebar_item(&mut self.page, entry.page, "").icon(entry.icon).aria_label(entry.label);
-                let item = item.response();
-                ui.tooltip_with(&item, entry.label).side(Side::Right);
-            }
-            ui.spacer();
-            self.updates.sidebar(ui, true);
+            });
+            let (label, icon) = if self.folded {
+                ("展开侧边栏", IconName::SidebarCollapsed)
+            } else {
+                ("收起侧边栏", IconName::Sidebar)
+            };
+            let left = width - 16.0 - between(28.0, 24.0, open);
+            ui.column().absolute().left(left).top(between(46.0, 12.0, open)).children(|ui| {
+                self.fold_button(ui, label, icon);
+            });
         });
     }
 
@@ -268,9 +275,9 @@ impl ToolApp {
         }
     }
 
-    fn content(&mut self, ui: &mut Ui<'_>) {
+    fn content(&mut self, ui: &mut Ui<'_>, open: f32) {
         // 侧边栏收起后页面多出来的宽度
-        let gained = if self.folded { NAV.0 - NAV.1 } else { 0.0 };
+        let gained = NAV.0 - between(NAV.1, NAV.0, open);
         self.accounts.set_gained(gained);
         self.buygame.gained = gained;
         let entry = list::find(self.page);
@@ -357,6 +364,29 @@ impl ToolApp {
     }
 }
 
+fn between(folded: f32, open: f32, at: f32) -> f32 {
+    folded + (open - folded) * at
+}
+
+/// 侧边栏里会淡出的文字。宽度固定,收起途中只被裁掉,不换行也不出省略号。
+fn nav_text(ui: &mut Ui<'_>, open: f32, left: f32, text: impl FnOnce(&mut Ui<'_>)) {
+    if open > 0.0 {
+        let row = ui.row().absolute().left(left).top(0).w(NAV.0 - 16.0 - left).h_fill();
+        row.items_center().opacity(open).children(text);
+    }
+}
+
+/// 展开时是分栏标题,收起时是一条分隔线(第一栏上面没有)。
+fn nav_group(ui: &mut Ui<'_>, label: &str, open: f32, first: bool) {
+    let folded = if first { 0.0 } else { 11.0 };
+    ui.stack().w_fill().h(between(folded, 28.0, open)).overflow_hidden().children(|ui| {
+        nav_text(ui, open, 0.0, |ui| ui.sidebar_label(label));
+        if open < 1.0 && !first {
+            ui.column().absolute().left(0).top(5).w_fill().opacity(1.0 - open).children(|ui| ui.separator());
+        }
+    });
+}
+
 fn brand(ui: &mut Ui<'_>, size: f32) {
     let scale = size / logo::GRID;
     ui.canvas(size, size).pointer_events_none().paint(|p| {
@@ -381,10 +411,13 @@ impl App for ToolApp {
         for event in self.core.drain() {
             self.handle(event);
         }
+        // 到位后就不再要求重画
+        let motion = Motion::new(FOLD_SECONDS).cubic_bezier(0.2, 0.0, 0.0, 1.0);
+        let open = ui.animate_with("sidebar", if self.folded { 0.0 } else { 1.0 }, motion);
         ui.row().fill().children(|ui| {
-            self.sidebar(ui);
+            self.sidebar(ui, open);
             ui.vertical_separator();
-            self.content(ui);
+            self.content(ui, open);
             self.accounts.tidy(&mut self.core);
         });
         let Self { core, data, statuses, gcs, log, updates, closing, .. } = self;
@@ -705,6 +738,33 @@ mod tests {
         assert!(plain != window.shot("sidebar-tooltip"));
         window.click(24.0, 68.0);
         assert!(!window.app.folded);
+    }
+
+    #[test]
+    fn sidebar_glides_and_then_rests() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        // 点在文字上也能换页
+        window.click(60.0, 132.0);
+        assert!(window.app.page == Page::Library);
+        window.app.page = Page::Settings;
+        window.context = Context::new(theme::themes().0);
+        window.settle();
+        for folded in [true, false] {
+            window.app.folded = folded;
+            let mut seen = Vec::new();
+            let start = std::time::Instant::now();
+            let mut out = window.context.frame(&mut window.target, &mut window.app);
+            while out.repaint && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(16));
+                out = window.context.frame(&mut window.target, &mut window.app);
+                let pixels = window.shot(&format!("glide-{folded}-{:02}", seen.len()));
+                if seen.last() != Some(&pixels) {
+                    seen.push(pixels);
+                }
+            }
+            assert!(!out.repaint, "到位后不该一直重画");
+            assert!(seen.len() >= 3, "中间要有过渡,只看到 {} 帧", seen.len());
+        }
     }
 
     #[test]
