@@ -35,6 +35,8 @@ const RECORDS: usize = 20;
 const LOGIN_KEPT: Duration = Duration::from_secs(600);
 /// 刚打开软件时账号还在登录,最多等这么久
 const LOGIN_WAIT: Duration = Duration::from_secs(90);
+/// 因为账号没连上而没发货时,多久再看一次(只看状态,不联网)
+const OFFLINE_CHECK: Duration = Duration::from_secs(30);
 /// 手机确认的类型:交易报价
 const KIND_TRADE: i64 = 2;
 const CONFIRM_ROUNDS: u32 = 4;
@@ -465,7 +467,12 @@ impl Shared {
         }
         loop {
             self.run_uu(&key, job, &stop).await;
-            let gap = if job == Job::List { LIST_INTERVAL } else { self.uu.interval() };
+            let gap = match job {
+                Job::List => LIST_INTERVAL,
+                // 连上后很快接着发货,不用等满一轮
+                _ if !online::is_ready(&self, &key) => self.uu.interval().min(OFFLINE_CHECK),
+                _ => self.uu.interval(),
+            };
             tokio::select! {
                 () = stop.cancelled() => return,
                 () = sleep(gap) => {}
@@ -537,6 +544,9 @@ impl Shared {
     fn can_deliver(&self, key: &str, name: &str) -> Answer<()> {
         if !online::is_live(self, key) {
             return Err("Steam 账号不在线，先登录这个账号".to_owned());
+        }
+        if !online::is_ready(self, key) {
+            return Err("Steam 正在登录或重连，连上后自动继续".to_owned());
         }
         if self.facts().get(key).is_none_or(|facts| facts.web.is_none()) {
             return Err("Steam 网页登录还没好，下一轮再试".to_owned());
@@ -854,6 +864,22 @@ mod tests {
         core.set_uu_job("fake", Job::Tf2, false).unwrap();
         assert!(core.uu().accounts[0].job(Job::Tf2).error.is_empty());
         assert!(core.shared.uu.state().held["fake"].polls[Job::Tf2 as usize].is_none());
+    }
+
+    #[test]
+    fn delivery_waits_for_the_account_to_come_back() {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let core = core();
+        let blocked = || core.shared.can_deliver("fake", "Fake").unwrap_err();
+        assert!(blocked().contains("先登录"));
+        let ready = online::pretend(&core.shared, "Fake");
+        core.shared.facts().entry("fake".into()).or_default().web = Some((Local::now(), Local::now()));
+        assert!(blocked().contains("连上后自动继续"));
+        ready.store(true, Relaxed);
+        assert!(blocked().contains("maFile"), "登录这一关过了");
+        ready.store(false, Relaxed);
+        assert!(blocked().contains("连上后自动继续"));
     }
 
     #[test]

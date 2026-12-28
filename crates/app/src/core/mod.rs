@@ -12,6 +12,7 @@ mod online;
 pub mod pool;
 pub mod profile;
 pub mod purchase;
+mod retry;
 pub mod update;
 pub mod uu;
 mod work;
@@ -42,6 +43,7 @@ use online::Live;
 use pool::{Need, Pool};
 use profile::ProfileEvent;
 use purchase::PurchaseEvent;
+use retry::Comeback;
 use update::UpdateEvent;
 use uu::UuEvent;
 use work::Work;
@@ -181,6 +183,7 @@ pub(crate) struct Shared {
     store: Mutex<Store>,
     pool: Pool,
     live: Mutex<HashMap<String, Live>>,
+    comeback: Comeback,
     facts: Mutex<HashMap<String, Facts>>,
     purchase: Arc<purchase::State>,
     uu: uu::Board,
@@ -296,6 +299,7 @@ impl Core {
             store: Mutex::new(store),
             pool: Pool::default(),
             live: Mutex::default(),
+            comeback: Comeback::default(),
             facts: Mutex::default(),
             purchase: Arc::default(),
             uu: uu::Board::default(),
@@ -433,7 +437,7 @@ impl Core {
                 shared.log(Level::Info, format!("恢复上次在线的 {} 个账号", names.len()));
             }
             for (delay, name) in (0..).map(|index| RESTORE_GAP * index).zip(&names) {
-                online::start(&shared, name, String::new(), delay);
+                online::start(&shared, name, String::new(), delay, true);
             }
         });
     }
@@ -442,14 +446,14 @@ impl Core {
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
             for (delay, name) in (0..).map(|index| LOGIN_GAP * index).zip(&names) {
-                online::start(&shared, name, String::new(), delay);
+                online::start(&shared, name, String::new(), delay, false);
             }
         });
     }
 
     pub fn log_in_with_code(&mut self, name: String, code: String) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move { online::start(&shared, &name, code, Duration::ZERO) });
+        self.spawn(async move { online::start(&shared, &name, code, Duration::ZERO, false) });
     }
 
     pub fn log_out(&self, name: &str) {

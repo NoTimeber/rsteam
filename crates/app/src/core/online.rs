@@ -1,5 +1,6 @@
 //! 每个登录中的账号一个任务:登录、守着连接、掉线重连、定时换网页 cookie。
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, PoisonError, Weak};
 use std::time::Duration;
 
@@ -19,18 +20,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::inventory::Ask;
 use super::pool::Need;
+use super::retry::{Next, Retry, spoken};
 use super::{Event, Facts, Gc, Shared, Status, pool};
 use crate::log::Level;
 use crate::money;
 
-/// 第一次登录碰到网络问题时再试几次
-const FIRST_RETRIES: u32 = 2;
-const FIRST_DELAY: Duration = Duration::from_millis(1500);
-/// 掉线后马上重连一次,再失败就越等越久
-const RECONNECT_FIRST: Duration = Duration::from_secs(5);
-const RECONNECT_BASE: Duration = Duration::from_secs(60);
-const RECONNECT_MAX: Duration = Duration::from_secs(600);
-const RECONNECT_TRIES: u32 = 6;
 const WEB_REFRESH: Duration = Duration::from_secs(12 * 3600);
 const WEB_RETRY: Duration = Duration::from_secs(60);
 const BUSY: &str = "这个账号正在另一个游戏里内购，等它结束再试";
@@ -40,6 +34,7 @@ pub struct Live {
     cancel: CancellationToken,
     refresh: Arc<Notify>,
     orders: UnboundedSender<Order>,
+    ready: Arc<AtomicBool>,
 }
 
 impl Live {
@@ -48,11 +43,11 @@ impl Live {
     }
 }
 
-/// `delay` 之后开始登录;已经在登录或在线就什么都不做。
-pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration) {
+/// `delay` 之后开始登录;已经在登录或在线就什么都不做。`persistent`:网络不通就一直试,不停下来报失败。
+pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration, persistent: bool) {
     let key = account_key(name);
     let (orders, ordered) = unbounded_channel();
-    let live = Live { cancel: CancellationToken::new(), refresh: Arc::default(), orders };
+    let live = Live { cancel: CancellationToken::new(), refresh: Arc::default(), orders, ready: Arc::default() };
     let task = Task {
         shared: Arc::clone(shared),
         name: name.to_owned(),
@@ -60,6 +55,7 @@ pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration) {
         cancel: live.cancel.clone(),
         refresh: Arc::clone(&live.refresh),
         orders: Mutex::new(ordered),
+        ready: Arc::clone(&live.ready),
     };
     {
         let mut all = shared.live.lock().unwrap_or_else(PoisonError::into_inner);
@@ -68,7 +64,7 @@ pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration) {
         }
         all.insert(key, live);
     }
-    tokio::spawn(task.run(code, delay));
+    tokio::spawn(task.run(code, delay, persistent));
 }
 
 /// 手动登出:不再自动重连,下次启动也不恢复。
@@ -98,17 +94,26 @@ pub fn is_live(shared: &Shared, name: &str) -> bool {
     shared.live.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&account_key(name))
 }
 
+/// 现在连着 Steam,网页 cookie 也换过了。
+pub fn is_ready(shared: &Shared, name: &str) -> bool {
+    let all = shared.live.lock().unwrap_or_else(PoisonError::into_inner);
+    all.get(&account_key(name)).is_some_and(|live| live.ready.load(Relaxed))
+}
+
+/// 测试用:假装这个账号有登录任务,返回的开关管它连没连上。
+#[cfg(test)]
+pub fn pretend(shared: &Shared, name: &str) -> Arc<AtomicBool> {
+    let (orders, _) = unbounded_channel();
+    let live = Live { cancel: CancellationToken::new(), refresh: Arc::default(), orders, ready: Arc::default() };
+    let ready = Arc::clone(&live.ready);
+    shared.live.lock().unwrap().insert(account_key(name), live);
+    ready
+}
+
 /// 不在线返回 false。
 pub fn connect_gc(shared: &Shared, name: &str, game: Option<Game>) -> bool {
     let all = shared.live.lock().unwrap_or_else(PoisonError::into_inner);
     all.get(&account_key(name)).is_some_and(|live| live.orders.send(Order::Connect(game)).is_ok())
-}
-
-fn reconnect_delay(failures: u32) -> Duration {
-    match failures {
-        0 => RECONNECT_FIRST,
-        _ => (RECONNECT_BASE * 2_u32.saturating_pow(failures - 1).min(64)).min(RECONNECT_MAX),
-    }
 }
 
 /// 登录令牌里写的内容。
@@ -146,7 +151,7 @@ enum End {
     /// 不该再重连
     Fatal(Failure),
     /// 掉线
-    Lost(String),
+    Lost(Failure),
 }
 
 struct Task {
@@ -156,6 +161,7 @@ struct Task {
     cancel: CancellationToken,
     refresh: Arc<Notify>,
     orders: Mutex<UnboundedReceiver<Order>>,
+    ready: Arc<AtomicBool>,
 }
 
 /// 要在线的账号做的事。
@@ -317,7 +323,7 @@ impl Task {
         }
     }
 
-    async fn run(self, code: String, delay: Duration) {
+    async fn run(self, code: String, delay: Duration, persistent: bool) {
         let cancel = self.cancel.clone();
         let last = tokio::select! {
             // 在线时由 hold 自己处理登出(要给 Steam 发登出消息),这里管的是登录途中和等重连时
@@ -325,9 +331,9 @@ impl Task {
             last = async {
                 if !delay.is_zero() {
                     self.status(Status::Queued);
-                    self.wait(delay).await?;
+                    self.unless_stopped(sleep(delay)).await?;
                 }
-                self.keep_online(code).await
+                self.keep_online(code, persistent).await
             } => last,
         };
         if self.cancel.is_cancelled() {
@@ -340,69 +346,71 @@ impl Task {
     }
 
     /// 返回最后停在什么状态。
-    async fn keep_online(&self, mut code: String) -> Option<Status> {
-        let mut been_online = false;
-        let mut failures = 0;
+    async fn keep_online(&self, mut code: String, persistent: bool) -> Option<Status> {
+        let mut retry = Retry::new(&self.shared.comeback, persistent);
         loop {
-            self.status(if been_online { Status::Reconnecting } else { Status::Connecting });
+            retry.begin();
+            self.status(if retry.reconnecting() { Status::Reconnecting } else { Status::Connecting });
             let result = tokio::select! {
                 () = self.cancel.cancelled() => return None,
                 result = self.attempt(std::mem::take(&mut code)) => result,
             };
             let failure = match result {
                 Ok(online) => {
-                    failures = 0;
-                    been_online = true;
-                    match self.hold(online).await {
+                    retry.connected();
+                    self.shared.comeback.announce();
+                    let end = self.hold(online).await;
+                    self.ready.store(false, Relaxed);
+                    match end {
                         End::Stopped => return None,
                         End::Fatal(failure) => failure,
-                        End::Lost(reason) => {
+                        End::Lost(failure) => {
                             self.status(Status::Reconnecting);
-                            self.log(Level::Warn, format!("{reason}，稍后自动重连"));
-                            self.wait(reconnect_delay(0)).await?;
+                            let pause = retry.lost(failure.kind);
+                            self.log(Level::Warn, format!("{failure}，{} 后自动重连", spoken(pause)));
+                            self.unless_stopped(retry.wait(pause)).await?;
                             continue;
                         }
                     }
                 }
                 Err(failure) => failure,
             };
-            let retry = match failure.kind {
-                FailKind::Network => true,
-                // 刚开始就被限制的,马上再试只会更糟
-                FailKind::RateLimited => been_online,
-                FailKind::NeedCode => {
-                    self.log(Level::Warn, "登录需要验证码");
-                    return Some(Status::NeedCode);
-                }
-                _ => false,
-            };
+            if failure.kind == FailKind::NeedCode {
+                self.log(Level::Warn, "登录需要验证码");
+                return Some(Status::NeedCode);
+            }
             // 代理坏了就换一个,马上再试
             let replaced = failure.kind == FailKind::Network
-                && tokio::select! {
-                    () = self.cancel.cancelled() => return None,
-                    replaced = self.shared.replace_proxy(&self.name, Need::Login) => replaced,
-                };
-            failures += 1;
-            let tries = if been_online { RECONNECT_TRIES } else { FIRST_RETRIES };
-            if !retry || (failures > tries && !replaced) {
+                && self.unless_stopped(self.shared.replace_proxy(&self.name, Need::Login)).await?;
+            let Next::Wait(pause) = retry.failed(failure.kind, replaced) else {
                 self.log(Level::Error, &failure);
                 if matches!(failure.kind, FailKind::WrongPassword | FailKind::Account) {
                     // 下次启动也别再试了
                     let _ = self.shared.store().set_want_online(&self.name, false);
                 }
                 return Some(Status::Failed(failure.text));
+            };
+            if !retry.persistent() {
+                self.log(Level::Warn, format!("{failure}，{} 后重试", spoken(pause)));
+            } else {
+                self.status(Status::Reconnecting);
+                if retry.tell(failure.kind) {
+                    let plan = match failure.kind {
+                        FailKind::RateLimited => format!("每 {}再试一次", spoken(pause)),
+                        _ => "会一直自动重试，连上之前不再重复提示".to_owned(),
+                    };
+                    self.log(Level::Warn, format!("{failure}，{plan}"));
+                }
             }
-            let delay = if been_online && !replaced { reconnect_delay(failures) } else { FIRST_DELAY };
-            self.log(Level::Warn, format!("{failure}，{} 后重试", spoken(delay)));
-            self.wait(delay).await?;
+            self.unless_stopped(retry.wait(pause)).await?;
         }
     }
 
-    /// 等一会;期间登出返回 None。
-    async fn wait(&self, delay: Duration) -> Option<()> {
+    /// 等它做完;期间登出返回 None。
+    async fn unless_stopped<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         tokio::select! {
             () = self.cancel.cancelled() => None,
-            () = sleep(delay) => Some(()),
+            done = work => Some(done),
         }
     }
 
@@ -506,7 +514,7 @@ impl Task {
                     if let Some(game) = gc.order(order) {
                         self.gc(gc.state);
                         if let Err(failure) = online.play(game).await {
-                            return End::Lost(failure.text);
+                            return End::Lost(failure);
                         }
                     }
                 }
@@ -554,10 +562,16 @@ impl Task {
                         self.shared.send(Event::Changed);
                     }
                     Remote::LoggedOff(failure) if failure.kind == FailKind::Account => return End::Fatal(failure),
-                    Remote::LoggedOff(failure) => return End::Lost(failure.text),
-                    Remote::Closed => return End::Lost("和 Steam 的连接断了".to_owned()),
+                    Remote::LoggedOff(failure) => return End::Lost(failure),
+                    Remote::Closed => {
+                        let text = "和 Steam 的连接断了".to_owned();
+                        return End::Lost(Failure { kind: FailKind::Network, text });
+                    }
                 },
-                () = sleep_until(web_at) => web_at = self.renew_web(&mut online, &mut token, &mut web_failures).await,
+                () = sleep_until(web_at) => {
+                    web_at = self.renew_web(&mut online, &mut token, &mut web_failures).await;
+                    self.ready.store(true, Relaxed);
+                }
                 () = self.refresh.notified() => {
                     web_at = self.renew_web(&mut online, &mut token, &mut web_failures).await;
                 }
@@ -617,22 +631,9 @@ impl Task {
     }
 }
 
-fn spoken(delay: Duration) -> String {
-    match delay.as_secs() {
-        seconds if seconds >= 60 => format!("{} 分钟", seconds / 60),
-        seconds => format!("{} 秒", seconds.max(1)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn backoff_grows_then_stays() {
-        let seconds: Vec<u64> = (0..=6).map(|failures| reconnect_delay(failures).as_secs()).collect();
-        assert_eq!(seconds, [5, 60, 120, 240, 480, 600, 600]);
-    }
 
     #[test]
     fn everyone_waiting_for_the_gc_gets_an_answer() {
