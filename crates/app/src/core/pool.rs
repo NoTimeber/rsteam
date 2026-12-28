@@ -101,7 +101,7 @@ pub fn endpoint(proxy: &Proxy, index: u32) -> transport::Proxy {
     }
 }
 
-fn random(below: usize) -> usize {
+pub fn random(below: usize) -> usize {
     let mut bytes = [0; 8];
     // 只用来分散负载,失败时总挑第一个也行
     let _ = getrandom::fill(&mut bytes);

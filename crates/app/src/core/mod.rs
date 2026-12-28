@@ -49,8 +49,8 @@ use update::UpdateEvent;
 use uu::UuEvent;
 use work::Work;
 
-/// 批量登录时账号之间隔多久
-const LOGIN_GAP: Duration = Duration::from_millis(500);
+/// 批量登录时账号之间隔多久(毫秒,最少和最多),每次随机
+const LOGIN_GAP: (u64, u64) = (500, 2000);
 const RESTORE_GAP: Duration = Duration::from_secs(3);
 /// 轮换代理检测时采样几次
 const ROTATING_SAMPLES: u32 = 3;
@@ -58,6 +58,15 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 const CHECKS_AT_ONCE: usize = 4;
 /// 同时查几件的行情,多了会被限流
 const QUOTES_AT_ONCE: usize = 2;
+
+/// 批量登录时每个账号从现在起等多久:第一个不等,后面每个比前一个多等随机的一段。
+fn login_delays() -> impl Iterator<Item = Duration> {
+    let (least, most) = LOGIN_GAP;
+    std::iter::successors(Some(Duration::ZERO), move |delay| {
+        let extra = pool::random((most - least + 1) as usize) as u64;
+        Some(*delay + Duration::from_millis(least + extra))
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Status {
@@ -457,7 +466,7 @@ impl Core {
     pub fn log_in(&mut self, names: Vec<String>) {
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
-            for (delay, name) in (0..).map(|index| LOGIN_GAP * index).zip(&names) {
+            for (delay, name) in login_delays().zip(&names) {
                 online::start(&shared, name, String::new(), delay, false);
             }
         });
@@ -662,6 +671,15 @@ mod tests {
     }
 
     #[test]
+    fn logins_are_spread_at_random() {
+        let delays: Vec<Duration> = login_delays().take(200).collect();
+        assert_eq!(delays[0], Duration::ZERO, "第一个马上登录");
+        let gaps: Vec<u128> = delays.windows(2).map(|pair| (pair[1] - pair[0]).as_millis()).collect();
+        assert!(gaps.iter().all(|gap| (500..=2000).contains(gap)));
+        assert!(gaps.iter().any(|gap| *gap < 1000) && gaps.iter().any(|gap| *gap > 1500));
+    }
+
+    #[test]
     fn logging_out_cancels_a_waiting_login() {
         let mut core = core();
         core.log_in(vec!["other".into(), "Fake".into()]);
@@ -669,7 +687,7 @@ mod tests {
         assert!(core.close_work(), "等着登录或重连不算没做完的任务,不能挡住关软件");
         core.reopen_work();
         core.log_out("Fake");
-        std::thread::sleep(LOGIN_GAP * 2);
+        std::thread::sleep(Duration::from_millis(LOGIN_GAP.1 + 500));
         let last = core.drain().into_iter().rfind(|event| matches!(event, Event::Status(key, _) if key == "fake"));
         assert!(matches!(last, Some(Event::Status(_, Status::Offline))));
     }
