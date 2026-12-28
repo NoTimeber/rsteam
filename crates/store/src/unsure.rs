@@ -11,6 +11,8 @@ pub enum Paying {
     Game,
     /// 游戏内购
     InGame,
+    /// 用 Major 代币换贴纸;余额是代币枚数
+    Tokens,
 }
 
 impl Paying {
@@ -18,6 +20,7 @@ impl Paying {
         match self {
             Self::Game => "desktop.buygame.unsure",
             Self::InGame => "desktop.purchase.unsure",
+            Self::Tokens => "desktop.major.unsure",
         }
     }
 }

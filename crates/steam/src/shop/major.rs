@@ -1,6 +1,6 @@
-//! CS2 Major 代币:余额、激活买来的代币、贴纸价格。用代币兑换贴纸没有做。
+//! CS2 Major 代币:余额、激活买来的代币、贴纸价格、用代币换贴纸。
 //!
-//! 激活是按公开的消息定义写的,没有真实回应可以对照。
+//! 激活和兑换是按公开的消息定义写的,没有真实回应可以对照。
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
@@ -17,7 +17,10 @@ use super::{Line, REPLY_TIMEOUT};
 use crate::cs2::WELCOME;
 use crate::gc::{CS2_APP_ID, Game, GcPacket, JOB_NONE};
 use crate::lzma;
-use crate::volatile::{ShopSubscribe, VOLATILE_SHOP_SUBSCRIBE, parse_price_sheet};
+use crate::volatile::{
+    REDEEM_MISSION_REWARD, RedeemRequest, STICKER_DEF_INDEX, ShopSubscribe, VOLATILE_SHOP_SUBSCRIBE, parse_price_sheet,
+    sticker_key,
+};
 
 /// 当前 Major。换届时照游戏里 items_event_current_generated_store.js 的 g_ActiveTournamentInfo 改。
 pub const NAME: &str = "新加坡 2026";
@@ -39,6 +42,10 @@ const SEASONAL_TYPES: [i32; 2] = [40, 41];
 /// 一份代币有多少枚;物品上没写时是 100
 const ATTRIBUTE_AMOUNT: u32 = 268;
 const DEFAULT_AMOUNT: u32 = 100;
+/// 贴纸物品上记印花编号的属性
+const ATTRIBUTE_STICKER: u32 = 113;
+/// 一次最多换几张同样的,和游戏购物车一样
+pub const MAX_REDEEM: u32 = 10;
 /// 物品消失和余额更新是两条消息,先后不定
 const SETTLE: Duration = Duration::from_secs(2);
 
@@ -217,6 +224,103 @@ pub async fn sticker_prices(line: &impl Line) -> Result<(Vec<StickerPrice>, Stri
     Ok((stickers.into_iter().map(|(_, sticker)| sticker).collect(), problems))
 }
 
+/// 要换的贴纸,单价是用户确认过的。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Redemption {
+    pub sticker: u32,
+    pub name: String,
+    pub quantity: u32,
+    /// 一张多少枚
+    pub price: u32,
+}
+
+impl Redemption {
+    pub fn cost(&self) -> u32 {
+        self.price.saturating_mul(self.quantity)
+    }
+}
+
+/// 重新查一次价,和用户看到的不一样就不能换。
+pub async fn check_price(line: &impl Line, order: &Redemption) -> Result<(), String> {
+    let (prices, _) = sticker_prices(line).await?;
+    let now = prices.iter().find(|one| one.id == order.sticker).map(|one| one.price);
+    match now {
+        Some(price) if price == order.price => Ok(()),
+        Some(price) => Err(format!("价格变了（{} → {price} 枚），没有兑换；请重新查价格", order.price)),
+        None => Err("这次没查到这张贴纸的价格，没有兑换".to_owned()),
+    }
+}
+
+/// 兑换请求发出去之后看到的变化。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Redeemed {
+    /// 余额刚好少了该花的,贴纸也都到了;false 是不知道换没换成,不能直接重试
+    pub confirmed: bool,
+    /// 到了几张要的贴纸
+    pub arrived: u32,
+    /// 到了别的贴纸:印花编号
+    pub others: Vec<u32>,
+    pub balance: Option<u32>,
+    /// 发送时出的错
+    pub error: String,
+}
+
+/// 用代币换贴纸。不能撤销。返回错误时一定没有发出去;发出去之后的情况都在 [`Redeemed`] 里。
+pub async fn redeem(line: &impl Line, mut tokens: Tokens, order: &Redemption) -> Result<Redeemed, String> {
+    let cost = order.cost();
+    if order.price == 0 || !(1..=MAX_REDEEM).contains(&order.quantity) {
+        return Err(format!("一次只能换 1 到 {MAX_REDEEM} 张"));
+    }
+    let had = tokens.balance.ok_or("还没读到代币余额")?;
+    let left = had.checked_sub(cost).ok_or_else(|| format!("代币不够：要 {cost} 枚，只有 {had} 枚"))?;
+    let items = vec![sticker_key(order.sticker); order.quantity as usize];
+    let request = RedeemRequest { campaign_id: SEASON, balance: had, cost, items };
+    let request = request.encode().map_err(|error| error.to_string())?;
+
+    let mut packets = line.packets();
+    let error = line.send(Game::Cs2, REDEEM_MISSION_REWARD, JOB_NONE, request).await.err().unwrap_or_default();
+    let mut stickers: BTreeMap<u64, u32> = BTreeMap::new();
+    let count = |stickers: &BTreeMap<u64, u32>| stickers.values().filter(|id| **id == order.sticker).count() as u32;
+    let deadline = Instant::now() + REPLY_TIMEOUT;
+    let mut confirmed = false;
+    while !confirmed {
+        let Ok(Some(packet)) = timeout_at(deadline, packets.next()).await else { break };
+        tokens.follow(&packet);
+        stickers.extend(new_stickers(&packet));
+        confirmed = tokens.balance == Some(left) && count(&stickers) >= order.quantity;
+    }
+    let others = stickers.values().copied().filter(|id| *id != order.sticker).collect();
+    Ok(Redeemed { confirmed, arrived: count(&stickers), others, balance: tokens.balance, error })
+}
+
+/// 一条 GC 消息里新到的贴纸:(物品编号, 印花编号)。
+fn new_stickers(packet: &GcPacket) -> Vec<(u64, u32)> {
+    if packet.app_id != CS2_APP_ID {
+        return Vec::new();
+    }
+    let objects: Vec<(i32, Vec<u8>)> = match packet.msg_type {
+        SO_CREATE => CMsgSOSingleObject::parse_from_bytes(&packet.body)
+            .map(|mut object| vec![(object.type_id(), object.take_object_data())])
+            .unwrap_or_default(),
+        SO_UPDATE_MULTIPLE => CMsgSOMultipleObjects::parse_from_bytes(&packet.body)
+            .map(|objects| objects.objects_modified)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut object| (object.type_id(), object.take_object_data()))
+            .collect(),
+        _ => return Vec::new(),
+    };
+    let items = objects.iter().filter(|(kind, _)| *kind == ITEM_TYPE);
+    items
+        .filter_map(|(_, data)| {
+            let item = CSOEconItem::parse_from_bytes(data).ok()?;
+            let sticker = item.attribute.iter().find(|attribute| attribute.def_index() == ATTRIBUTE_STICKER)?;
+            let sticker = u32::from_le_bytes(*sticker.value_bytes().first_chunk()?);
+            (u64::from(item.def_index()) == STICKER_DEF_INDEX).then_some((item.id(), sticker))
+        })
+        .collect()
+}
+
 /// (印花编号, 现价, 原价);格式不对时为空。取法和游戏商店一致:high 是原价,low 比它低就是打折价。
 fn read_prices(payload: &[u8]) -> Vec<(u32, u32, u32)> {
     let plain = if lzma::is_valve_lzma(payload) { lzma::decompress(payload).ok() } else { None };
@@ -339,6 +443,86 @@ mod tests {
         stream.flush().unwrap();
         drop(stream);
         out
+    }
+
+    fn sticker(id: u64, kit: u32) -> CMsgSOSingleObject {
+        let mut item = CSOEconItem::new();
+        item.set_id(id);
+        item.set_def_index(1209);
+        let mut attribute = CSOEconItemAttribute::new();
+        attribute.set_def_index(ATTRIBUTE_STICKER);
+        attribute.set_value_bytes(kit.to_le_bytes().to_vec());
+        item.attribute.push(attribute);
+        single(ITEM_TYPE, item.write_to_bytes().unwrap())
+    }
+
+    fn wanted(quantity: u32) -> Redemption {
+        Redemption { sticker: 12188, name: "印花".into(), quantity, price: 20 }
+    }
+
+    fn rich() -> Tokens {
+        Tokens { balance: Some(50), unused: BTreeMap::new() }
+    }
+
+    /// 字节照公开的字段号手写;不是真实抓包。
+    #[tokio::test(start_paused = true)]
+    async fn redeeming_needs_both_the_spend_and_the_stickers() {
+        let fake = Fake::new(|fake, kind, body| {
+            assert_eq!(kind, 9209);
+            let key = [0xB9, 0x89, 0xF0, 0xFC, 0x82, 0x80, 0x80, 0x80, 0xF0, 0x01];
+            let mut expected = vec![0x08, 13, 0x18, 50, 0x20, 40];
+            for _ in 0..2 {
+                expected.push(0x30);
+                expected.extend(key);
+            }
+            assert_eq!(body, expected);
+            fake.reply(730, SO_CREATE, &sticker(1, 12188));
+            fake.reply(730, SO_CREATE, &sticker(1, 12188));
+            fake.reply(730, SO_UPDATE, &single(41, season(SEASON, 10)));
+            fake.reply(730, SO_CREATE, &sticker(2, 12188));
+        });
+        let done = redeem(&fake, rich(), &wanted(2)).await.unwrap();
+        assert_eq!(done, Redeemed { confirmed: true, arrived: 2, balance: Some(10), ..Redeemed::default() });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unclear_redemptions_are_not_retried() {
+        let silent = Fake::new(|_, _, _| {});
+        let done = redeem(&silent, rich(), &wanted(1)).await.unwrap();
+        assert_eq!(done, Redeemed { balance: Some(50), ..Redeemed::default() });
+        assert_eq!(silent.sent.lock().unwrap().len(), 1, "不能重试");
+
+        let wrong = Fake::new(|fake, _, _| {
+            fake.reply(730, SO_CREATE, &sticker(1, 9405));
+            fake.reply(730, SO_UPDATE, &single(41, season(SEASON, 30)));
+        });
+        let done = redeem(&wrong, rich(), &wanted(1)).await.unwrap();
+        assert_eq!((done.confirmed, done.arrived, done.others, done.balance), (false, 0, vec![9405], Some(30)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn impossible_redemptions_send_nothing() {
+        let silent = Fake::new(|_, _, _| {});
+        for (tokens, quantity) in [(rich(), 0), (rich(), 3), (rich(), 11), (Tokens::default(), 1)] {
+            assert!(redeem(&silent, tokens, &wanted(quantity)).await.is_err());
+        }
+        assert!(silent.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_price_must_match_exactly() {
+        for (price, text) in [(20, ""), (19, "20 → 19"), (21, "20 → 21"), (0, "没查到")] {
+            let fake = Fake::new(move |fake, kind, body| {
+                let id = ShopSubscribe::parse(body).unwrap().defidx;
+                let rows = [(9405, 7, 0, 7), (12188, price, 0, price)];
+                fake.push(730, kind, container(id, &price_sheet(&rows)));
+            });
+            let checked = check_price(&fake, &wanted(1)).await;
+            match checked {
+                Ok(()) => assert!(text.is_empty()),
+                Err(error) => assert!(!text.is_empty() && error.contains(text), "{error}"),
+            }
+        }
     }
 
     #[tokio::test(start_paused = true)]

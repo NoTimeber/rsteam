@@ -1,5 +1,5 @@
 //! 内购任务:左边商品目录,右边购物车和最近的任务,布局照网页版。
-//! 提交任务和激活代币会花钱,都要先点确认。
+//! 提交任务、激活代币、换贴纸会花钱,都要先点确认。
 
 mod cart;
 mod catalog;
@@ -157,6 +157,7 @@ impl PurchasePage {
         for UnsurePayment { name, reason, .. } in &self.unsure {
             cx.log.push(Level::Warn, format!("{name}：内购订单可能已经扣款（{reason}），先到「内购任务」核实"));
         }
+        self.major.restore(cx);
     }
 
     /// 账号资料变了,可能是推来了新余额。

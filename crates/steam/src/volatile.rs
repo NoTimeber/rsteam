@@ -1,10 +1,12 @@
-//! Major 贴纸价格(VolatileShopSubscribe,9228)。steam-vent 的消息定义里还没有这两个消息,自己解码。
+//! Major 贴纸的价格(VolatileShopSubscribe,9228)和兑换(ClientRedeemMissionReward,9209)。
+//! steam-vent 的消息定义里还没有这些字段,自己编解码。
 
 use steam_vent_proto::protobuf::{self, CodedInputStream, CodedOutputStream, rt};
 
 pub const VOLATILE_SHOP_SUBSCRIBE: u32 = 9228;
+pub const REDEEM_MISSION_REWARD: u32 = 9209;
 /// 贴纸物品的 defindex(价格键的低 16 位)
-const STICKER_DEF_INDEX: u64 = 1209;
+pub const STICKER_DEF_INDEX: u64 = 1209;
 
 /// CMsgVolatileShopSubscribe 里用到的字段。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -37,6 +39,41 @@ impl ShopSubscribe {
             }
         }
         Ok(message)
+    }
+}
+
+/// 贴纸在商店里的编号,价格表的键就是它。
+pub fn sticker_key(sticker: u32) -> u64 {
+    0xF << 60 | u64::from(sticker) << 16 | STICKER_DEF_INDEX
+}
+
+/// CMsgGCCstrike15_v2_ClientRedeemMissionReward 里兑换贴纸用到的字段。
+///
+/// 字段号来自公开的消息定义,但没有真实样本证明游戏就是这样填的。依据:游戏界面兑换时传的是
+/// (credits_id, 余额, 总价, 物品编号列表),和这几个字段一一对应,而且这些字段和那个界面是
+/// 同一次游戏更新加的。redeem_id 是军械库用的,这里不填。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RedeemRequest {
+    pub campaign_id: u32,
+    pub balance: u32,
+    pub cost: u32,
+    /// 每张一个,同一种换几张就重复几次
+    pub items: Vec<u64>,
+}
+
+impl RedeemRequest {
+    pub fn encode(&self) -> protobuf::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut stream = CodedOutputStream::vec(&mut out);
+        stream.write_uint32(1, self.campaign_id)?;
+        stream.write_uint32(3, self.balance)?;
+        stream.write_uint32(4, self.cost)?;
+        for item in &self.items {
+            stream.write_uint64(6, *item)?;
+        }
+        stream.flush()?;
+        drop(stream);
+        Ok(out)
     }
 }
 

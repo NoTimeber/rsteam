@@ -1350,6 +1350,8 @@ mod tests {
     const SUBMIT: (f32, f32) = (1226.0, 116.0);
     const CONFIRM: (f32, f32) = (798.0, 463.0);
     const PRICES: (f32, f32) = (636.0, 297.0);
+    const REDEEM: (f32, f32) = (1204.0, 347.0);
+    const REDEEM_CONFIRM: (f32, f32) = (840.0, 560.0);
 
     /// 花钱的都要先确认;确认前没有任务。测试里的账号没有真的登录,任务会说不在线。
     #[test]
@@ -1386,6 +1388,46 @@ mod tests {
         let mut window = with_purchase(light, size);
         window.click(PRICES.0, PRICES.1);
         window.shot("purchase-prices");
+    }
+
+    /// 换贴纸要先选好账号和确认;第一次有说明。测试里的账号没有真的登录,换的结果是不在线。
+    #[test]
+    fn redeeming_a_sticker_asks_first() {
+        let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
+        window.app.purchase.put_major_sample("demo_user01");
+        window.open("major");
+        window.click(REDEEM.0, REDEEM.1);
+        let (key, sticker) = window.app.purchase.redeeming().unwrap();
+        assert!(key == "demo_user01" && sticker > 0, "只有一个账号能换时替用户选好");
+        window.shot("purchase-redeem");
+        window.press(cpui::Key::Escape);
+        assert!(window.app.purchase.redeeming().is_none());
+        assert_eq!(window.app.purchase.major_state(), (0, 0, ""), "取消了就不换");
+
+        window.click(REDEEM.0, REDEEM.1);
+        window.click(REDEEM_CONFIRM.0, REDEEM_CONFIRM.1);
+        assert!(window.app.purchase.redeeming().is_none());
+        window.wait(|app| app.purchase.major_state().2.contains("不在线"));
+        assert_eq!(window.app.purchase.major_state().1, 0, "没发出去的不用核实");
+    }
+
+    #[test]
+    fn unsure_redemptions_survive_a_restart() {
+        let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
+        window.app.purchase.put_major_sample("demo_user01");
+        let held = store::UnsurePayment {
+            name: "demo_user01".into(),
+            transaction: "major-1".into(),
+            reason: "换 1 张「印花 | 队伍 7」，花 20 枚，没等到完整结果（等完时余额 350 枚，收到 0/1 张）".into(),
+            before: Some(350),
+            ..store::UnsurePayment::default()
+        };
+        window.app.core.store().save_unsure_payment(store::Paying::Tokens, held).unwrap();
+        let ToolApp { core, data, statuses, gcs, log, purchase, .. } = &mut window.app;
+        purchase.restore(&mut Cx { core, data, statuses, gcs, log });
+        assert_eq!((window.app.purchase.major_state().1, window.app.purchase.unsure_count()), (1, 0));
+        window.open("major");
+        window.shot("purchase-redeem-unsure");
     }
 
     #[test]
