@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Ui, Window};
+use cpui::{App, AppControl, Appearance, Color, ColorStop, GradientShape, IconName, Rect, Side, Ui, Window};
 use store::Store;
 
 use crate::core::{Core, Event, Gc, Snapshot, Status};
@@ -23,8 +23,14 @@ const APPEARANCES: [(Appearance, &str); 3] =
 
 const MEMORY_REFRESH: Duration = Duration::from_secs(2);
 
+/// 侧边栏展开和收起时的宽度
+const NAV: (f32, f32) = (208.0, 48.0);
+const FOLDED_KEY: &str = "sidebar-folded";
+
 pub struct ToolApp {
     page: Page,
+    /// 侧边栏收起来,只剩图标
+    folded: bool,
     appearance: Appearance,
     log: Log,
     core: Core,
@@ -61,8 +67,10 @@ impl ToolApp {
             broken = Some(error.to_string());
             Snapshot::default()
         });
+        let folded = core.store().setting(FOLDED_KEY).ok().flatten().unwrap_or_default();
         let mut app = Self {
             page: Page::Accounts,
+            folded,
             appearance: Appearance::System,
             log: Log::default(),
             core,
@@ -201,10 +209,16 @@ impl ToolApp {
     }
 
     fn sidebar(&mut self, ui: &mut Ui<'_>) {
-        ui.column().w(208).h_fill().p(8).gap(2).bg_surface().children(|ui| {
-            ui.row().w_fill().px(8).py(10).gap(10).items_center().children(|ui| {
-                brand(ui, 28.0);
-                ui.heading("Steam 工具台");
+        if self.folded {
+            return self.icons(ui);
+        }
+        ui.column().w(NAV.0).h_fill().p(8).gap(2).bg_surface().children(|ui| {
+            ui.row().w_fill().pl(8).py(10).items_center().children(|ui| {
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    brand(ui, 28.0);
+                    ui.heading("Steam 工具台").truncate();
+                });
+                self.fold_button(ui, "收起侧边栏", IconName::Sidebar);
             });
             let mut group = "";
             for entry in &PAGES {
@@ -215,14 +229,50 @@ impl ToolApp {
                 ui.sidebar_item(&mut self.page, entry.page, entry.label).icon(entry.icon);
             }
             ui.spacer();
-            self.updates.sidebar(ui);
+            self.updates.sidebar(ui, false);
             ui.row().w_fill().px(8).py(6).children(|ui| {
                 ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).muted();
             });
         });
     }
 
+    /// 收起来的侧边栏:只有图标,鼠标停在上面显示页面名。
+    fn icons(&mut self, ui: &mut Ui<'_>) {
+        ui.column().w(NAV.1).h_fill().p(8).gap(2).items_center().bg_surface().children(|ui| {
+            ui.column().py(10).gap(8).items_center().children(|ui| {
+                brand(ui, 28.0);
+                self.fold_button(ui, "展开侧边栏", IconName::SidebarCollapsed);
+            });
+            let mut group = PAGES[0].group;
+            for entry in &PAGES {
+                if entry.group != group {
+                    group = entry.group;
+                    ui.column().w_fill().py(5).children(|ui| ui.separator());
+                }
+                let item = ui.sidebar_item(&mut self.page, entry.page, "").icon(entry.icon).aria_label(entry.label);
+                let item = item.response();
+                ui.tooltip_with(&item, entry.label).side(Side::Right);
+            }
+            ui.spacer();
+            self.updates.sidebar(ui, true);
+        });
+    }
+
+    fn fold_button(&mut self, ui: &mut Ui<'_>, label: &str, icon: IconName) {
+        if ui.button(label).icon(icon).icon_only().small().ghost().tooltip(label).clicked() {
+            self.folded = !self.folded;
+            let saved = self.core.store().set_setting(FOLDED_KEY, &self.folded);
+            if let Err(error) = saved {
+                self.write(Level::Warn, format!("侧边栏的样子没存下来：{error}"));
+            }
+        }
+    }
+
     fn content(&mut self, ui: &mut Ui<'_>) {
+        // 侧边栏收起后页面多出来的宽度
+        let gained = if self.folded { NAV.0 - NAV.1 } else { 0.0 };
+        self.accounts.set_gained(gained);
+        self.buygame.gained = gained;
         let entry = list::find(self.page);
         if self.page == Page::BuyGame && self.broken.is_none() {
             let Self { core, data, statuses, gcs, log, buygame, .. } = self;
@@ -632,6 +682,29 @@ mod tests {
         let empty = Window::new(ToolApp::new(Store::in_memory()), light).shot("accounts-empty");
         let broken = ToolApp::new(Err(store::Error::Missing("C:/x/secrets/master.key".into())));
         assert!(empty != Window::new(broken, light).shot("accounts-broken"));
+    }
+
+    #[test]
+    fn sidebar_folds_and_stays_folded() {
+        let mut window = Window::new(sample(), theme::themes().0);
+        window.shot("sidebar-open");
+        window.click(186.0, 32.0);
+        assert!(window.app.folded);
+        window.shot("sidebar-folded");
+        assert_eq!(window.app.core.store().setting(FOLDED_KEY).unwrap(), Some(true), "下次打开还是收起的");
+        // 只剩图标也能换页
+        let before = window.app.page;
+        window.click(24.0, 128.0);
+        assert!(window.app.page != before);
+        // 鼠标停在图标上显示页面名
+        window.context.input.pointer = Some((24.0, 236.0));
+        window.settle();
+        let plain = window.shot("sidebar-hover");
+        std::thread::sleep(Duration::from_millis(900));
+        window.settle();
+        assert!(plain != window.shot("sidebar-tooltip"));
+        window.click(24.0, 68.0);
+        assert!(!window.app.folded);
     }
 
     #[test]

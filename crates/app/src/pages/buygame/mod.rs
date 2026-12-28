@@ -122,6 +122,8 @@ struct Plan {
 }
 
 pub struct BuyGamePage {
+    /// 侧边栏收起后多出来的宽度
+    pub gained: f32,
     /// 选中账号的键,按选的先后;价格按第一个的区域查
     selected: Vec<String>,
     typed: String,
@@ -142,6 +144,7 @@ pub struct BuyGamePage {
 impl Default for BuyGamePage {
     fn default() -> Self {
         Self {
+            gained: 0.0,
             selected: Vec::new(),
             typed: String::new(),
             games: Vec::new(),
@@ -403,7 +406,7 @@ impl BuyGamePage {
             // 和网页版一样,窗口够宽才分左右两栏
             if ui.window_size().0 >= 1280.0 {
                 // 两栏一样宽,不被里面的内容撑开
-                let half = (ui.window_size().0 - SIDEBAR - 2.0 * 24.0 - 16.0) / 2.0;
+                let half = (ui.window_size().0 + self.gained - SIDEBAR - 2.0 * 24.0 - 16.0) / 2.0;
                 ui.row().w_fill().gap(16).items_start().children(|ui| {
                     ui.column().w(half).children(|ui| self.form(ui, cx, &seats));
                     ui.column().w(half).children(|ui| self.results(ui, cx));

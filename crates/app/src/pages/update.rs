@@ -103,8 +103,8 @@ impl Updates {
         }
     }
 
-    /// 侧边栏最下面,版本号上面;没有新版本就不占地方。
-    pub fn sidebar(&mut self, ui: &mut Ui<'_>) {
+    /// 侧边栏最下面,版本号上面;没有新版本就不占地方。侧边栏收起时(`folded`)只有图标。
+    pub fn sidebar(&mut self, ui: &mut Ui<'_>, folded: bool) {
         let Some(found) = &self.found else { return };
         if std::mem::take(&mut self.announce) {
             ui.toast(format_args!("有新版本 {}，点左下角更新", found.version));
@@ -114,6 +114,13 @@ impl Updates {
             Stage::Ready => "重启完成更新".to_owned(),
             _ => format!("更新到 {}", found.version),
         };
+        if folded {
+            let button = ui.button(&label).icon(IconName::Refresh).icon_only().small().outline();
+            if button.tooltip(&label).clicked() {
+                ui.open_dialog(DIALOG);
+            }
+            return;
+        }
         ui.row().w_fill().px(8).children(|ui| {
             if ui.button(label).icon(IconName::Refresh).small().outline().clicked() {
                 ui.open_dialog(DIALOG);

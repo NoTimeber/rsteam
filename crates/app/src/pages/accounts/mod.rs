@@ -127,6 +127,11 @@ impl AccountsPage {
         &mut self.profile
     }
 
+    /// 侧边栏收起后页面多出来的宽度。
+    pub fn set_gained(&mut self, width: f32) {
+        self.table.gained = width;
+    }
+
     #[cfg(test)]
     pub fn show_history(&mut self, name: &str) {
         self.history.look_at(name);

@@ -275,6 +275,8 @@ fn seq_range(from: &str, to: &str, total: usize) -> Result<(usize, usize), Strin
 
 #[derive(Default)]
 pub struct AccountTable {
+    /// 侧边栏收起后多出来的宽度
+    pub gained: f32,
     search: String,
     filters: Filters,
     sort: Option<(SortKey, SortDirection)>,
@@ -340,7 +342,7 @@ impl AccountTable {
 
     fn toolbar(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, act: &mut Option<Act>) {
         // 勾了账号时左边按钮多,窄窗口把搜索框让一让
-        let roomy = self.picked.is_empty() || ui.window_size().0 >= 1280.0;
+        let roomy = self.picked.is_empty() || ui.window_size().0 + self.gained >= 1280.0;
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             if self.picked.is_empty() {
                 self.seq_pick(ui, cx);
@@ -532,7 +534,8 @@ impl AccountTable {
         let ids: Vec<&str> = rows.iter().map(|row| row.key.as_str()).collect();
         // 被筛掉的也不再勾着:批量操作只对看得见的生效
         self.picked.retain(|key| ids.contains(&key.as_str()));
-        let (shown, dropped) = columns(self.hidden.as_ref().unwrap_or(&BTreeSet::new()), ui.window_size().0);
+        let width = ui.window_size().0 + self.gained;
+        let (shown, dropped) = columns(self.hidden.as_ref().unwrap_or(&BTreeSet::new()), width);
         let heads: Vec<TableColumn<'_>> = shown.iter().map(|column| column.head()).collect();
         let place = |column: Column| shown.iter().position(|shown| *shown == column);
         let mut sort = self.sort.and_then(|(key, direction)| {
