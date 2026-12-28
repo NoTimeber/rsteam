@@ -344,7 +344,7 @@ mod tests {
 
     use cpui::{Context, Offscreen, Theme};
     use steam::gc::Game;
-    use store::proxies::{Binding, Check, CheckStatus, Proxy};
+    use store::proxies::{Binding, Check, CheckStatus, Protocol, Proxy};
 
     use super::*;
     use crate::theme;
@@ -474,8 +474,9 @@ mod tests {
         let (us, now) = (config.groups[0].id.clone(), chrono::Utc::now().timestamp_millis());
         for i in 1..=3 {
             let proxy = Proxy {
-                host: format!("p{i}.proxy.example.com"),
+                host: format!("203.0.113.1{i}0"),
                 port: 8080,
+                protocol: if i == 2 { Protocol::Socks5 } else { Protocol::Http },
                 group_ids: if i == 1 { vec![us.clone()] } else { Vec::new() },
                 ..Proxy::default()
             };

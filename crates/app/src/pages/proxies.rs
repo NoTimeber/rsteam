@@ -19,7 +19,8 @@ const COLORS: [(&str, u32); 8] = [
     ("pink", 0xec_4899),
     ("gray", 0x6b_7280),
 ];
-const PROTOCOLS: [(Protocol, &str); 2] = [(Protocol::Http, "HTTP"), (Protocol::Https, "HTTPS")];
+const PROTOCOLS: [(Protocol, &str); 3] =
+    [(Protocol::Http, "HTTP"), (Protocol::Https, "HTTPS"), (Protocol::Socks5, "SOCKS5")];
 
 enum Act {
     Edit(Box<Proxy>),
@@ -96,7 +97,9 @@ impl ProxiesPage {
             if cx.data.proxies.proxies.is_empty() {
                 ui.empty("还没有代理")
                     .icon(IconName::Globe)
-                    .description("没有代理时所有账号都直连 Steam。支持 HTTP 和 HTTPS 代理，只有 Steam 的流量走代理。")
+                    .description(
+                        "没有代理时所有账号都直连 Steam。支持 HTTP、HTTPS 和 SOCKS5 代理，只有 Steam 的流量走代理。",
+                    )
                     .children(|_| {});
                 return;
             }
@@ -183,11 +186,12 @@ impl ProxiesPage {
         let mut selected = to_rows(&self.picked, &ids);
         let slots = cx.core.slots();
         let columns = [
+            TableColumn::new("协议").w(54),
             TableColumn::new("地址").w_fill(),
             TableColumn::new("类型").w(92),
             TableColumn::new("代理组").w(90),
-            TableColumn::new("检测").w(84),
-            TableColumn::new("出口").w(150),
+            TableColumn::new("检测").w(68),
+            TableColumn::new("出口").w(136),
             TableColumn::new("账号").w(48).align(Align::End),
             TableColumn::new("启用").w(52),
             TableColumn::new("").w(96).align(Align::End),
@@ -196,6 +200,7 @@ impl ProxiesPage {
         let changed = table
             .show(|line, index| {
                 let proxy = rows[index];
+                line.text(proxy.protocol.name().to_uppercase()).muted();
                 line.text(proxy.address()).truncate();
                 let kind = match proxy.kind {
                     Kind::Static => "静态".to_owned(),
@@ -366,8 +371,13 @@ impl ProxiesPage {
         let mut save = false;
         ui.dialog("proxy-import").title("批量导入代理").children(|ui| {
             ui.column().w(464).gap(12).children(|ui| {
-                ui.text("每行一个：host:port、host:port:用户名:密码，或 http://用户名:密码@host:port。").muted();
+                ui.text("每行一个：host:port、host:port:用户名:密码，或 socks5://用户名:密码@host:port。").muted();
                 ui.text_input(&mut self.import_text).multiline(7).max_rows(10).mono().w_fill();
+                ui.field("默认协议").description("没写 http://、https:// 或 socks5:// 前缀的行用这个。").children(
+                    |ui| {
+                        ui.select(&mut self.form.protocol, &PROTOCOLS).w(120);
+                    },
+                );
                 self.shared_fields(ui, cx);
             });
             save = buttons(ui, "proxy-import", "导入");

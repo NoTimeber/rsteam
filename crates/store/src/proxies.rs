@@ -17,6 +17,8 @@ const MAX_PROXIES: usize = 5000;
 const MAX_POOL: u32 = 100_000;
 const MAX_LOGINS: u32 = 10_000;
 const NOTES_MAX: usize = 500;
+/// SOCKS5 用一个字节表示长度
+const SOCKS_MAX: usize = 255;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +26,7 @@ pub enum Protocol {
     #[default]
     Http,
     Https,
+    Socks5,
 }
 
 impl Protocol {
@@ -31,6 +34,7 @@ impl Protocol {
         match self {
             Self::Http => "http",
             Self::Https => "https",
+            Self::Socks5 => "socks5",
         }
     }
 }
@@ -192,6 +196,12 @@ impl Proxy {
         }
         if self.port == 0 {
             return Err(Error::invalid("端口要是 1 到 65535 的整数"));
+        }
+        if self.protocol == Protocol::Socks5 && self.username.len().max(self.password.len()) > SOCKS_MAX {
+            return Err(Error::invalid(format!("SOCKS5 的用户名和密码最长 {SOCKS_MAX} 字节")));
+        }
+        if self.protocol == Protocol::Socks5 && self.username.is_empty() && !self.password.is_empty() {
+            return Err(Error::invalid("填了密码也要填用户名"));
         }
         if self.kind == Kind::Static {
             self.pool_size = 0;
@@ -471,8 +481,8 @@ fn parse_line(line: &str, template: &Proxy) -> Result<Proxy> {
         proxy.protocol = match scheme.to_lowercase().as_str() {
             "http" => Protocol::Http,
             "https" => Protocol::Https,
-            other if other.starts_with("socks") => return Err(Error::invalid("暂不支持 SOCKS5 代理")),
-            _ => return Err(Error::invalid("协议只支持 http 和 https")),
+            "socks" | "socks5" | "socks5h" => Protocol::Socks5,
+            _ => return Err(Error::invalid("协议只支持 http、https 和 socks5")),
         };
         text = rest.trim_end_matches('/');
     }
@@ -539,8 +549,9 @@ mod tests {
 
     #[test]
     fn import_accepts_every_common_format() {
-        let config =
-            with("1.1.1.1:80\n1.1.1.2:81:u:p:w\nhttps://u:p@a.com:82/\nb.com:83@u:p\n# 注释\n\nuser:8080@c.com:84");
+        let config = with(
+            "1.1.1.1:80\n1.1.1.2:81:u:p:w\nhttps://u:p@a.com:82/\nb.com:83@u:p\n# 注释\n\nuser:8080@c.com:84\nsocks5://u:p@a.com:82\nSOCKS5h://d.com:85:u:p",
+        );
         let list: Vec<_> = config
             .proxies
             .iter()
@@ -554,13 +565,24 @@ mod tests {
                 ("https", "a.com:82".into(), "u", "p"),
                 ("http", "b.com:83".into(), "u", "p"),
                 ("http", "c.com:84".into(), "user", "8080"),
+                ("socks5", "a.com:82".into(), "u", "p"),
+                ("socks5", "d.com:85".into(), "u", "p"),
             ]
         );
         let mut config = config;
-        let again = config.import("1.1.1.1:80\nsocks5://a.com:1\nsecret\n1.1.1.1:99999", &Proxy::default()).unwrap();
+        let again = config.import("1.1.1.1:80\nsocks4://a.com:1\nsecret\n1.1.1.1:99999", &Proxy::default()).unwrap();
         assert_eq!((again.added, again.duplicates), (0, 1));
         assert_eq!(again.errors.iter().map(|e| e.0).collect::<Vec<_>>(), [2, 3, 4]);
         assert!(!format!("{again:?}").contains("secret"));
+    }
+
+    #[test]
+    fn import_uses_the_default_protocol_for_bare_lines() {
+        let mut config = Config::default();
+        let template = Proxy { protocol: Protocol::Socks5, ..Proxy::default() };
+        config.import("a.com:1:u:p\nhttp://b.com:2", &template).unwrap();
+        let protocols: Vec<_> = config.proxies.iter().map(|proxy| proxy.protocol).collect();
+        assert_eq!(protocols, [Protocol::Socks5, Protocol::Http]);
     }
 
     #[test]
@@ -612,13 +634,14 @@ mod tests {
     #[test]
     fn config_survives_storage() {
         let store = Store::in_memory().unwrap();
-        let mut config = with("a.com:1:u:p");
+        let mut config = with("socks5://a.com:1:u:p");
         config.save_group("", "美国", "blue").unwrap();
         config.proxies[0].group_ids = vec![config.groups[0].id.clone(), "gone".into()];
         config.link_account_group("g", vec![config.groups[0].id.clone()]);
         store.set_proxies(&config).unwrap();
         let back = store.proxies().unwrap();
         assert_eq!(back.proxies[0].group_ids.len(), 1);
+        assert_eq!(back.proxies[0].protocol, Protocol::Socks5);
         assert!(matches!(back.candidates("x", "g"), Candidates::Proxies(list) if list.len() == 1));
     }
 }

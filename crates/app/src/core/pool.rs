@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use steam::transport;
+use steam::transport::{self, Scheme};
 use store::account_key;
 use store::proxies::{Candidates, CheckStatus, Config, Protocol, Proxy};
 use tokio::time::{Instant, sleep};
@@ -31,7 +31,11 @@ pub struct Pool {
 pub fn endpoint(proxy: &Proxy, index: u32) -> transport::Proxy {
     let endpoint = proxy.endpoint(index);
     transport::Proxy {
-        https: endpoint.protocol == Protocol::Https,
+        scheme: match endpoint.protocol {
+            Protocol::Http => Scheme::Http,
+            Protocol::Https => Scheme::Https,
+            Protocol::Socks5 => Scheme::Socks5,
+        },
         host: endpoint.host,
         port: endpoint.port,
         username: endpoint.username,
