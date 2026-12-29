@@ -6,10 +6,9 @@ mod groups;
 mod history;
 mod table;
 
-use chrono::Local;
 use cpui::{FileDialog, IconName, Ui};
 use steam::gc::Game;
-use store::{ExportRow, accounts_to_csv};
+use store::ExportRow;
 
 use super::Cx;
 use super::profile::ProfilePage;
@@ -17,7 +16,7 @@ use crate::core::{Core, Event, Row, Status};
 use crate::money;
 use detail::DetailView;
 pub(super) use dialogs::import_mafiles;
-use dialogs::{Confirming, CsvPlan, NewGroup, ProxyForm, TextImport};
+use dialogs::{Confirming, CsvPlan, Export, NewGroup, ProxyForm, TextImport};
 use groups::Groups;
 use history::HistoryPanel;
 use table::AccountTable;
@@ -71,6 +70,7 @@ pub struct AccountsPage {
     guard: (String, String),
     text_import: TextImport,
     csv: CsvPlan,
+    export: Export,
     new_group: NewGroup,
     removing: Vec<String>,
     removing_group: String,
@@ -104,6 +104,11 @@ impl AccountsPage {
     #[cfg(test)]
     pub fn picked(&self) -> Vec<&str> {
         self.table.picked.iter().map(String::as_str).collect()
+    }
+
+    #[cfg(test)]
+    pub fn exporting(&self) -> &[String] {
+        &self.export.keys
     }
 
     /// 回到账户列表。
@@ -245,12 +250,24 @@ impl AccountsPage {
     }
 
     fn import_buttons(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        if ui.button("导出 CSV").icon(IconName::Download).outline().clicked() {
-            if self.table.visible(cx).is_empty() {
-                ui.toast("没有可导出的账户").warning();
-            } else {
-                let name = format!("账户-{}.csv", Local::now().format("%Y-%m-%d"));
-                ui.show_file_dialog("export", FileDialog::save_file().file_name(name).filter("CSV", &["csv"]));
+        // 勾了就只导出勾的,没勾就是列表里看得见的
+        let shown = self.table.visible(cx);
+        let picked: Vec<&Row> = shown.iter().filter(|row| self.table.picked.contains(&row.key)).copied().collect();
+        let label = match picked.len() {
+            0 if shown.len() < cx.data.rows.len() => format!("导出筛出的 {} 个", shown.len()),
+            0 => "导出全部".to_owned(),
+            count => format!("导出选中的 {count} 个"),
+        };
+        if ui.button(label).icon(IconName::Download).outline().disabled(shown.is_empty()).clicked() {
+            let rows = if picked.is_empty() { shown } else { picked };
+            let keys: Vec<String> = rows.iter().map(|row| row.key.clone()).collect();
+            let logins = cx.core.store().logins(&keys).map(|logins| logins.len());
+            match logins {
+                Ok(logins) => {
+                    self.export = Export::of(keys, logins);
+                    ui.open_dialog("export-accounts");
+                }
+                Err(error) => cx.failed(ui, format!("读不出账户的密码：{error}")),
             }
         }
         if ui.button("导入 maFile").icon(IconName::Key).outline().clicked() {
@@ -355,14 +372,6 @@ impl AccountsPage {
         }
         self.view = view;
         ui.request_repaint_after(std::time::Duration::ZERO);
-    }
-
-    fn export(&self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, path: &std::path::Path) {
-        let rows: Vec<ExportRow> = self.table.visible(cx).into_iter().map(|row| export_row(cx, row)).collect();
-        match std::fs::write(path, accounts_to_csv(&rows)) {
-            Ok(()) => cx.done(ui, format!("已导出 {} 个账户（不含密码和密钥）", rows.len())),
-            Err(error) => cx.failed(ui, format!("导出失败：{error}")),
-        }
     }
 }
 

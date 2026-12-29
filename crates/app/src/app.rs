@@ -841,9 +841,10 @@ mod tests {
 
     #[test]
     fn every_dialog_opens() {
-        const DIALOGS: [(Page, &str); 10] = [
+        const DIALOGS: [(Page, &str); 11] = [
             (Page::Accounts, "import"),
             (Page::Accounts, "import-csv"),
+            (Page::Accounts, "export-accounts"),
             (Page::Accounts, "new-group"),
             (Page::Accounts, "remove-group"),
             (Page::Accounts, "confirmations"),
@@ -876,6 +877,11 @@ mod tests {
         window.click(254.0, 466.0);
         assert_eq!(window.app.accounts.picked(), ["demo_user01", "demo_user03"]);
         window.shot("accounts-picked");
+        // 「导出选中的 2 个」
+        window.click(690.0, 66.0);
+        assert_eq!(window.app.accounts.exporting(), ["demo_user01", "demo_user03"]);
+        window.shot("accounts-export");
+        window.press(cpui::Key::Escape);
         // 第一行的“登出”
         window.click(1007.0, 386.0);
         assert_eq!(window.app.statuses["demo_user01"], Status::Offline);

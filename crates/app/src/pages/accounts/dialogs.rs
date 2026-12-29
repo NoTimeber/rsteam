@@ -1,15 +1,15 @@
 //! 账户页的弹窗:导入、新建分组、手机确认、代理设置、删除。
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chrono::{Local, TimeZone};
 use cpui::{FileDialog, IconName, Ui};
 use steam::confirm::Confirmation;
 use store::proxies::Binding;
-use store::{NewAccount, account_key, mafile, parse_accounts_csv, parse_accounts_text};
+use store::{NewAccount, account_key, accounts_to_csv, logins_to_csv, mafile, parse_accounts_csv, parse_accounts_text};
 
-use super::{AccountsPage, View};
+use super::{AccountsPage, View, export_row};
 use crate::core::Event;
 use crate::log::Level;
 use crate::pages::{Cx, read_text, tick};
@@ -57,6 +57,32 @@ pub struct CsvPlan {
     file: String,
     items: Vec<NewAccount>,
     error: String,
+}
+
+/// 导出成哪种文件。
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+enum Format {
+    /// 账号、密码、sharedSecret,能再导入
+    #[default]
+    Logins,
+    /// 给人看的,没有密码
+    List,
+}
+
+/// 正在导出的账号。
+#[derive(Default)]
+pub struct Export {
+    pub(super) keys: Vec<String>,
+    /// 存了密码的有几个
+    logins: usize,
+    format: Format,
+}
+
+impl Export {
+    pub fn of(keys: Vec<String>, logins: usize) -> Self {
+        let format = if logins == 0 { Format::List } else { Format::Logins };
+        Self { keys, logins, format }
+    }
 }
 
 #[derive(Default)]
@@ -137,13 +163,82 @@ impl AccountsPage {
             import_mafiles(ui, cx, &paths);
         }
         if let Some([path]) = ui.file_dialog_result("export").map(<[PathBuf]>::to_vec).as_deref() {
-            self.export(ui, cx, path);
+            self.write_export(ui, cx, path);
         }
+    }
+
+    fn write_export(&self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, path: &Path) {
+        let Export { keys, format, .. } = &self.export;
+        let written = match format {
+            Format::Logins => {
+                let logins = cx.core.store().logins(keys);
+                logins.map_err(|error| error.to_string()).and_then(|logins| {
+                    std::fs::write(path, logins_to_csv(&logins)).map_err(|error| error.to_string())?;
+                    Ok(format!("已导出 {} 个账户，文件里有明文密码，请收好", logins.len()))
+                })
+            }
+            Format::List => {
+                let find = |key: &String| cx.data.rows.iter().find(|row| row.key == *key);
+                let rows: Vec<_> = keys.iter().filter_map(find).map(|row| export_row(cx, row)).collect();
+                std::fs::write(path, accounts_to_csv(&rows))
+                    .map(|()| format!("已导出 {} 个账户的列表（不含密码和密钥）", rows.len()))
+                    .map_err(|error| error.to_string())
+            }
+        };
+        match written {
+            Ok(text) => cx.done(ui, text),
+            Err(error) => cx.failed(ui, format!("导出失败：{error}")),
+        }
+    }
+
+    fn export_dialog(&mut self, ui: &mut Ui<'_>) {
+        let Export { keys, logins, format } = &mut self.export;
+        let (total, logins) = (keys.len(), *logins);
+        ui.dialog("export-accounts").title(format_args!("导出 {total} 个账户")).children(|ui| {
+            ui.segmented(format).children(|formats| {
+                formats.item(Format::Logins, "能再导入的文件");
+                formats.item(Format::List, "账户列表");
+            });
+            ui.column().w(460).gap(10).children(|ui| match format {
+                Format::Logins => {
+                    ui.text("有账号、密码和 sharedSecret，用「导入 CSV」可以直接导回来。maFile 不在里面，要另外备份。")
+                        .muted();
+                    if logins > 0 {
+                        ui.alert("密码是明文，拿到文件的人就能登录这些账号，不要发给别人。").warning();
+                    }
+                    if logins < total {
+                        let lost = format!("有 {} 个账户没存密码，不会写进文件。", total - logins);
+                        ui.alert(lost).danger();
+                    }
+                }
+                Format::List => {
+                    let hint = "有账号、分组、会话、SteamID、国家和余额，给人看的。没有密码，不能再导入。";
+                    ui.text(hint).muted();
+                }
+            });
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.spacer();
+                if ui.button("取消").outline().clicked() {
+                    ui.close_dialog("export-accounts");
+                }
+                let (count, name) = match format {
+                    Format::Logins => (logins, "账户导入文件"),
+                    Format::List => (total, "账户列表"),
+                };
+                let save = ui.button(format_args!("导出 {count} 个")).primary().disabled(count == 0);
+                if save.clicked() {
+                    ui.close_dialog("export-accounts");
+                    let name = format!("{name}-{}.csv", Local::now().format("%Y-%m-%d"));
+                    ui.show_file_dialog("export", FileDialog::save_file().file_name(name).filter("CSV", &["csv"]));
+                }
+            });
+        });
     }
 
     pub(super) fn dialogs(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         self.import_dialog(ui, cx);
         self.csv_dialog(ui, cx);
+        self.export_dialog(ui);
         self.new_group_dialog(ui, cx);
         self.confirm_dialog(ui, cx);
         self.proxy_dialog(ui, cx);

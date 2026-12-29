@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use crate::{Error, NewAccount, Result, account_key};
+use crate::{Error, NewAccount, Result, Store, account_key};
 
 struct Row {
     line: usize,
@@ -65,6 +65,9 @@ pub fn parse_accounts_csv(content: &str) -> Result<Vec<NewAccount>> {
         .map(|row| row.cells.iter().map(|cell| cell.trim().to_lowercase().replace('_', "")).collect())
         .unwrap_or_default();
     let column = |name: &str| header.iter().position(|cell| cell == name);
+    if header.iter().any(|cell| cell == "账号") && header.iter().any(|cell| cell == "会话") {
+        return Err(Error::invalid("这是导出的「账户列表」，里面没有密码，不能导入。请重新导出，选「能再导入的文件」"));
+    }
     let (Some(name_at), Some(password_at)) = (column("username"), column("password")) else {
         return Err(Error::invalid("第一行要是表头 username,password,sharedSecret"));
     };
@@ -106,6 +109,45 @@ pub fn parse_accounts_csv(content: &str) -> Result<Vec<NewAccount>> {
     Ok(accounts)
 }
 
+impl Store {
+    /// 这些账号的密码和 sharedSecret,按 `keys` 的顺序。没存密码的不在里面。
+    /// 密钥先用 maFile 里的;格式不对的留空,不然整个文件都导不回来。
+    pub fn logins(&self, keys: &[String]) -> Result<Vec<NewAccount>> {
+        let mut known: HashMap<String, crate::Account> =
+            self.accounts()?.into_iter().map(|account| (account.key(), account)).collect();
+        let mut logins = Vec::new();
+        for account in keys.iter().filter_map(|key| known.remove(key)) {
+            if account.password.trim().is_empty() {
+                continue;
+            }
+            let mafile = self.mafile_secrets(&account.name)?.map(|secrets| secrets.shared_secret);
+            let shared_secret =
+                [mafile.unwrap_or_default(), account.shared_secret].into_iter().find(|secret| is_shared_secret(secret));
+            logins.push(NewAccount {
+                name: account.name,
+                password: account.password,
+                shared_secret: shared_secret.unwrap_or_default(),
+            });
+        }
+        Ok(logins)
+    }
+}
+
+/// 能原样导入回来的 CSV,里面是明文密码。不加防公式的 `'`,加了密码就变了。
+pub fn logins_to_csv(logins: &[NewAccount]) -> String {
+    let mut out = String::from("\u{feff}username,password,sharedSecret\r\n");
+    for login in logins {
+        let cells = [&login.name, &login.password, &login.shared_secret].map(|text| quoted(text));
+        out.push_str(&cells.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+fn quoted(text: &str) -> String {
+    if text.contains(['"', ',', '\r', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_owned() }
+}
+
 /// 导出的一行。没有密码和密钥。
 pub struct ExportRow {
     pub name: String,
@@ -119,8 +161,7 @@ pub struct ExportRow {
 
 /// `= + - @` 开头的前面加 `'`,免得 Excel 当公式执行。
 pub fn text_cell(text: &str) -> String {
-    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{text}") } else { text.to_owned() };
-    if text.contains(['"', ',', '\r', '\n']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text }
+    if text.starts_with(['=', '+', '-', '@', '\t', '\r']) { quoted(&format!("'{text}")) } else { quoted(text) }
 }
 
 /// 带 BOM、CRLF,Excel 能直接打开。
@@ -171,6 +212,37 @@ mod tests {
         assert_eq!(error("alice,a"), "第一行要是表头 username,password,sharedSecret");
         assert_eq!(error("username,password\n"), "文件里没有账号");
         assert_eq!(error("username,password\na,\"b\nc"), "第 2 行的双引号没有配对");
+    }
+
+    #[test]
+    fn exported_logins_can_be_imported_back() {
+        let store = Store::in_memory().unwrap();
+        let item = |name: &str, password: &str, secret: &str| NewAccount {
+            name: name.into(),
+            password: password.into(),
+            shared_secret: secret.into(),
+        };
+        let items = [
+            item("Alice", "=a,\"b\" ", SECRET),
+            item("bob", "+pw", ""),
+            item("carol", "", SECRET),
+            item("dave", "密码", "bad"),
+        ];
+        store.import_accounts(&items, "test").unwrap();
+        let mafile = serde_json::json!({"account_name": "bob", "shared_secret": SECRET});
+        store.import_mafile("bob", &mafile).unwrap();
+
+        let keys = ["bob", "carol", "alice", "dave", "nobody"].map(String::from);
+        let logins = store.logins(&keys).unwrap();
+        let back = parse_accounts_csv(&logins_to_csv(&logins)).unwrap();
+        let expected = [item("bob", "+pw", SECRET), item("Alice", "=a,\"b\" ", SECRET), item("dave", "密码", "")];
+        assert!(back == expected);
+    }
+
+    #[test]
+    fn the_account_list_says_why_it_cannot_be_imported() {
+        let error = parse_accounts_csv(&accounts_to_csv(&[])).err().unwrap().to_string();
+        assert!(error.contains("没有密码，不能导入"), "{error}");
     }
 
     #[test]
