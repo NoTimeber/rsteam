@@ -2,12 +2,12 @@
 #
 # - 推 v* 标签时触发:构建后把 exe 放到同名的 Release(预发布)里。标签要和 Cargo.toml 的版本一致,
 #   如 0.1.0 对应 v0.1.0。
-# - 推到 main 分支,或在 Actions 页面手动跑时也构建,exe 只留在那次运行的 Artifacts 里,不发布。
+# - 在 Actions 页面手动跑时也构建,exe 只留在那次运行的 Artifacts 里,不发布。
+# - 推 main 不构建:平时的改动只在本机提交,发布时 main 和标签一起推,免得多跑一次。
 name: 构建 exe
 
 on:
   push:
-    branches: [main]
     tags: ['v*']
   workflow_dispatch:
 
@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: exe-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  cancel-in-progress: false
 
 jobs:
   build:

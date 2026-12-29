@@ -16,7 +16,7 @@ cargo run -p steam --example probe   # 匿名连一次 Steam
 
 编译需要 Rust 和 Visual Studio 生成工具(C++)。
 
-发版:改好 `Cargo.toml` 里的版本,推对应的标签(如 `v0.1.0`),GitHub Actions 会构建 exe 并放到 Release 里,更新内容写在 `.github/notes/标签名.md`,没写就用上一个标签以来的提交标题。
+发版:改好 `Cargo.toml` 里的版本,把 `main` 和对应的标签(如 `v0.1.0`)一起推上去,GitHub Actions 会构建 exe 并放到 Release 里,更新内容写在 `.github/notes/标签名.md`,没写就用上一个标签以来的提交标题。
 
 自动更新:软件打开时查一次 Release(包括预发布),用户点了更新才下载,按 GitHub 给的 SHA-256 核对后换掉 exe 并重启,原来的留作 `steam-tools-旧版.exe`。标签要是 `v0.2.0` 这样的三个数字才会被认出来。
 
