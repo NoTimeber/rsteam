@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use cpui::{Side, Sort, TableColumn, Ui};
 use steam::gc::Game;
 use steam::shop::major::{MAX_REDEEM, NAME, Redemption, StickerPrice, Tokens};
-use store::{UnsurePayment, account_key};
+use store::{Outcome, RedemptionRecord, UnsurePayment, account_key};
 
 use super::{ROW, Seat, head, line, list_height};
 use crate::core::Gc;
@@ -35,8 +35,17 @@ struct Choice {
     quantity: u32,
 }
 
+/// 窗口下半边看什么。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum View {
+    #[default]
+    Prices,
+    Records,
+}
+
 #[derive(Default)]
 pub struct MajorSheet {
+    view: View,
     tokens: HashMap<String, Tokens>,
     /// 正在读取、激活或查价格的账号
     busy: HashSet<String>,
@@ -50,19 +59,25 @@ pub struct MajorSheet {
     choice: Option<Choice>,
     /// 发出去了、还没核实的兑换
     unsure: Vec<UnsurePayment>,
+    /// 换过的,新的在前
+    records: Vec<RedemptionRecord>,
 }
 
 impl MajorSheet {
-    /// 读出上次关软件前没核实的兑换。
+    /// 读出兑换记录,和上次关软件前没核实的兑换。
     pub fn restore(&mut self, cx: &mut Cx<'_>) {
-        self.load_unsure(cx);
+        self.load_redemptions(cx);
         for UnsurePayment { name, reason, .. } in &self.unsure {
             let text = format!("{name}：换贴纸可能已经花了代币（{reason}），先到「内购任务」的「Major 代币」核实");
             cx.log.push(Level::Warn, text);
         }
     }
 
-    fn load_unsure(&mut self, cx: &mut Cx<'_>) {
+    fn load_redemptions(&mut self, cx: &mut Cx<'_>) {
+        match cx.core.redemptions() {
+            Ok(records) => self.records = records,
+            Err(error) => cx.log.push(Level::Error, format!("读不出兑换记录：{error}")),
+        }
         match cx.core.unsure_redemptions() {
             Ok(held) => self.unsure = held,
             Err(error) => cx.log.push(Level::Error, format!("读不出待核实的兑换：{error}")),
@@ -110,7 +125,7 @@ impl MajorSheet {
                     }
                     Err(error) => problem = Some((Level::Error, format!("{name}：{what} 没换：{error}"))),
                 }
-                self.load_unsure(cx);
+                self.load_redemptions(cx);
             }
             PurchaseEvent::Stickers(key, result) => {
                 self.busy.remove(&key);
@@ -145,12 +160,25 @@ impl MajorSheet {
             self.unsure_list(ui, cx);
             ui.column().w_fill().children(|ui| self.accounts(ui, cx, seats));
             ui.row().w_fill().gap(8).items_center().children(|ui| {
-                let at = self.priced_at.map(|at| at.format(" %Y-%m-%d %H:%M:%S").to_string());
-                ui.text(format_args!("贴纸价格{}", at.unwrap_or_default())).text_sm().muted();
+                let records = match self.records.len() {
+                    0 => "兑换记录".to_owned(),
+                    count => format!("兑换记录 {count}"),
+                };
+                ui.tabs(&mut self.view, &[(View::Prices, "贴纸价格".to_owned()), (View::Records, records)]).line();
+                if self.view == View::Prices
+                    && let Some(at) = self.priced_at
+                {
+                    ui.text(at.format("%Y-%m-%d %H:%M:%S")).text_sm().muted();
+                }
                 ui.spacer();
-                ui.text_input(&mut self.search).placeholder("搜索贴纸名称 / 编号").clearable().w(260);
+                let hint =
+                    if self.view == View::Prices { "搜索贴纸名称 / 编号" } else { "搜索账号 / 贴纸" };
+                ui.text_input(&mut self.search).placeholder(hint).clearable().w(260);
             });
-            self.stickers(ui, cx, seats);
+            match self.view {
+                View::Prices => self.stickers(ui, seats),
+                View::Records => self.history(ui),
+            }
         });
         self.redeem_dialog(ui, cx, seats);
         let Some(Activation { key, name, item, amount }) = &self.pending else { return };
@@ -191,17 +219,15 @@ impl MajorSheet {
         }
         if let Some(id) = verified {
             match cx.core.forget_redemption(&id) {
-                Ok(()) => self.unsure.retain(|one| one.transaction != id),
+                Ok(()) => {}
                 Err(error) => cx.failed(ui, format!("没存上：{error}")),
             }
+            self.load_redemptions(cx);
         }
     }
 
     /// 能换贴纸的账号:连着 CS2、读到了余额、没在忙、没有待核实的。键、名称、余额。
-    fn redeemers(&self, seats: &[Seat], proven: bool) -> Vec<(String, String, u32)> {
-        if !proven && !self.unsure.is_empty() {
-            return Vec::new();
-        }
+    fn redeemers(&self, seats: &[Seat]) -> Vec<(String, String, u32)> {
         let held = |key: &str| self.unsure.iter().any(|one| account_key(&one.name) == key);
         let ready = seats
             .iter()
@@ -219,14 +245,11 @@ impl MajorSheet {
         if self.choice.is_none() {
             return;
         }
-        let proven = cx.core.redeem_proven();
-        let ready = self.redeemers(seats, proven);
+        let ready = self.redeemers(seats);
         let Some(choice) = &mut self.choice else { return };
         if !ready.iter().any(|(key, ..)| *key == choice.key) {
             choice.key.clear();
         }
-        let most = if proven { MAX_REDEEM } else { 1 };
-        choice.quantity = choice.quantity.clamp(1, most);
         let (mut go, mut cancel) = (false, false);
         let mut order = None;
         ui.dialog(REDEEM).title("用代币换贴纸").children(|ui| {
@@ -240,7 +263,7 @@ impl MajorSheet {
                 });
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.text("数量").muted().w(48);
-                    ui.number_input(&mut choice.quantity, 1..=most).w(90);
+                    ui.number_input(&mut choice.quantity, 1..=MAX_REDEEM).w(90);
                     ui.text(format_args!("每张 {} 枚", choice.sticker.price)).muted();
                 });
                 let StickerPrice { id, name, price, .. } = &choice.sticker;
@@ -260,13 +283,7 @@ impl MajorSheet {
                     }
                     None => drop(ui.text("选好账号再确认。").muted()),
                 }
-                if proven {
-                    ui.text("代币花掉退不回来。").text_sm().muted();
-                } else {
-                    let note = "兑换用的格式是照公开资料推断的，还没有真实兑换证实过，可能换不成。\
-                                第一次只能换一张，建议选最便宜的；换成功后就能一次换多张。代币花掉退不回来。";
-                    ui.alert(note).title("第一次兑换").warning();
-                }
+                ui.text("代币花掉退不回来。").text_sm().muted();
                 ui.row().w_fill().gap(8).children(|ui| {
                     ui.spacer();
                     cancel = ui.button("取消").outline().clicked();
@@ -341,7 +358,7 @@ impl MajorSheet {
         });
     }
 
-    fn stickers(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, seats: &[Seat]) {
+    fn stickers(&mut self, ui: &mut Ui<'_>, seats: &[Seat]) {
         let needle = self.search.trim().to_lowercase();
         let hit =
             |one: &&StickerPrice| one.name.to_lowercase().contains(&needle) || one.id.to_string().contains(&needle);
@@ -385,13 +402,61 @@ impl MajorSheet {
         });
         if let Some(sticker) = wanted {
             // 只有一个账号能换时才替用户选好
-            let key = match self.redeemers(seats, cx.core.redeem_proven()).as_slice() {
+            let key = match self.redeemers(seats).as_slice() {
                 [(key, ..)] => key.clone(),
                 _ => String::new(),
             };
             self.choice = Some(Choice { key, sticker, quantity: 1 });
             ui.open_dialog(REDEEM);
         }
+    }
+
+    /// 兑换记录,新的在前。
+    fn history(&self, ui: &mut Ui<'_>) {
+        let needle = self.search.trim().to_lowercase();
+        let hit = |one: &&RedemptionRecord| {
+            one.name.to_lowercase().contains(&needle)
+                || one.sticker_name.to_lowercase().contains(&needle)
+                || one.sticker.to_string().contains(&needle)
+        };
+        let found: Vec<&RedemptionRecord> = self.records.iter().filter(hit).collect();
+        if found.is_empty() {
+            ui.text(if self.records.is_empty() { "还没有兑换记录" } else { "没有匹配的记录" }).muted();
+            return;
+        }
+        let columns = [
+            TableColumn::new("时间").w(96),
+            TableColumn::new("账号").w(100),
+            TableColumn::new("贴纸").w_fill(),
+            TableColumn::new("张数").w(36),
+            TableColumn::new("花费(枚)").w(62),
+            TableColumn::new("结果").w(60),
+        ];
+        ui.table(&columns, found.len()).row_height(48).h_fill().show(|line, at| {
+            let one = found[at];
+            let time = DateTime::from_timestamp(one.at, 0).map(|at| at.with_timezone(&Local));
+            line.text(time.map(|at| at.format("%m-%d %H:%M:%S").to_string()).unwrap_or_default()).muted();
+            line.text(&one.name).truncate();
+            line.cell(|ui| {
+                ui.column().w_fill().children(|ui| {
+                    ui.text(&one.sticker_name).truncate().w_fill().tooltip(&one.sticker_name);
+                    ui.text(&one.note).text_sm().muted().truncate().w_fill().tooltip(&one.note);
+                });
+            });
+            line.text(one.quantity);
+            // 没换的没花代币
+            if one.outcome == Outcome::Failed {
+                line.text("—").muted();
+            } else {
+                line.text(one.cost);
+            }
+            line.cell(|ui| match one.outcome {
+                Outcome::Done => drop(ui.badge("成功").success()),
+                Outcome::Unsure => drop(ui.badge("待核实").warning()),
+                Outcome::Checked => drop(ui.badge("已核实")),
+                Outcome::Failed => drop(ui.badge("没换").danger()),
+            });
+        });
     }
 }
 
@@ -416,6 +481,11 @@ impl super::PurchasePage {
 
     pub fn major_state(&self) -> (usize, usize, &str) {
         (self.major.busy.len(), self.major.unsure.len(), &self.major.error)
+    }
+
+    pub fn show_redemptions(&mut self) -> &[RedemptionRecord] {
+        self.major.view = View::Records;
+        &self.major.records
     }
 
     pub fn activating(&self) -> bool {

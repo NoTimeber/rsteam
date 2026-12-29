@@ -49,9 +49,8 @@ pub fn sticker_key(sticker: u32) -> u64 {
 
 /// CMsgGCCstrike15_v2_ClientRedeemMissionReward 里兑换贴纸用到的字段。
 ///
-/// 字段号来自公开的消息定义,但没有真实样本证明游戏就是这样填的。依据:游戏界面兑换时传的是
-/// (credits_id, 余额, 总价, 物品编号列表),和这几个字段一一对应,而且这些字段和那个界面是
-/// 同一次游戏更新加的。redeem_id 是军械库用的,这里不填。
+/// 字段号来自公开的消息定义,填法照游戏界面兑换时传的 (credits_id, 余额, 总价, 物品编号列表)。
+/// 2026-12-29 真实换成过一张;一次换多张还没有真实样本。redeem_id 是军械库用的,这里不填。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RedeemRequest {
     pub campaign_id: u32,

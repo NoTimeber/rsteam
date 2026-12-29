@@ -1689,7 +1689,7 @@ mod tests {
     const CONFIRM: (f32, f32) = (798.0, 463.0);
     const PRICES: (f32, f32) = (662.0, 279.0);
     const REDEEM: (f32, f32) = (1204.0, 347.0);
-    const REDEEM_CONFIRM: (f32, f32) = (840.0, 560.0);
+    const REDEEM_CONFIRM: (f32, f32) = (840.0, 518.0);
 
     /// 花钱的都要先确认;确认前没有任务。测试里的账号没有真的登录,任务会说不在线。
     #[test]
@@ -1728,7 +1728,7 @@ mod tests {
         window.shot("purchase-prices");
     }
 
-    /// 换贴纸要先选好账号和确认;第一次有说明。测试里的账号没有真的登录,换的结果是不在线。
+    /// 换贴纸要先选好账号和确认,换没换成都有记录。测试里的账号没有真的登录,换的结果是不在线。
     #[test]
     fn redeeming_a_sticker_asks_first() {
         let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
@@ -1747,6 +1747,39 @@ mod tests {
         assert!(window.app.purchase.redeeming().is_none());
         window.wait(|app| app.purchase.major_state().2.contains("不在线"));
         assert_eq!(window.app.purchase.major_state().1, 0, "没发出去的不用核实");
+        let records = window.app.purchase.show_redemptions();
+        assert_eq!((records.len(), records[0].outcome), (1, store::Outcome::Failed));
+    }
+
+    #[test]
+    fn redemptions_survive_a_restart() {
+        let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
+        window.app.purchase.put_major_sample("demo_user01");
+        let outcomes = [
+            (store::Outcome::Failed, "价格变了（20 → 25 枚），没有兑换；请重新查价格"),
+            (store::Outcome::Checked, "没等到完整结果（收到 0/1 张）"),
+            (store::Outcome::Done, "换完剩 330 枚"),
+        ];
+        for (at, (outcome, note)) in (1..).zip(outcomes) {
+            let record = store::RedemptionRecord {
+                id: format!("major-{at}"),
+                at: 1_790_000_000 + at * 60,
+                name: "demo_user01".into(),
+                sticker: 7,
+                sticker_name: "印花 | 队伍 7（全息）| 2026年新加坡锦标赛".into(),
+                quantity: 2,
+                cost: 40,
+                outcome,
+                note: note.into(),
+            };
+            window.app.core.store().save_redemption(record).unwrap();
+        }
+        let ToolApp { core, data, statuses, gcs, go, log, purchase, .. } = &mut window.app;
+        purchase.restore(&mut Cx { core, data, statuses, gcs, go, log });
+        let records = window.app.purchase.show_redemptions();
+        assert_eq!((records.len(), records[0].outcome), (3, store::Outcome::Done));
+        window.open("major");
+        window.shot("purchase-redemptions");
     }
 
     #[test]

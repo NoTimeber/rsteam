@@ -1,6 +1,6 @@
 //! CS2 Major 代币:余额、激活买来的代币、贴纸价格、用代币换贴纸。
 //!
-//! 激活和兑换是按公开的消息定义写的,没有真实回应可以对照。
+//! 激活和兑换是按公开的消息定义写的;兑换真实换成过一张。
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
