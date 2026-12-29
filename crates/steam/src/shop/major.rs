@@ -42,6 +42,8 @@ const SEASONAL_TYPES: [i32; 2] = [40, 41];
 /// 一份代币有多少枚;物品上没写时是 100
 const ATTRIBUTE_AMOUNT: u32 = 268;
 const DEFAULT_AMOUNT: u32 = 100;
+/// 价目表里的代币价是这么多枚的价,游戏里最少也买这么多
+pub const TOKENS_PER_ITEM: u32 = DEFAULT_AMOUNT;
 /// 贴纸物品上记印花编号的属性
 const ATTRIBUTE_STICKER: u32 = 113;
 /// 一次最多换几张同样的,和游戏购物车一样

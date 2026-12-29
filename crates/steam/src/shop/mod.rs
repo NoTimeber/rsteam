@@ -176,6 +176,9 @@ pub struct Order {
 impl Order {
     /// 规则都是网页版实测出来的,不照做会回 result=8:美元是价目表的基准币种,不能带 currency;
     /// 别的带商店编号;purchase_type 不能带;每行的钱是单价乘数量。
+    ///
+    /// Major 代币要另外说明买多少枚:游戏结账时买的是「5409(枚数)」。不带枚数时实测回 result=2,
+    /// 推断就是这个原因;枚数放在 supplemental_data 也是照公开的消息定义推断的,网页版没有带。
     fn init(&self) -> Result<CMsgGCStorePurchaseInit, String> {
         let mut init = CMsgGCStorePurchaseInit::new();
         init.set_country(self.country.clone());
@@ -190,6 +193,9 @@ impl Order {
             item.set_item_def_id(line.def_index);
             item.set_quantity(line.quantity);
             item.set_cost_in_local_currency(cost.ok_or("订单金额不对")?);
+            if self.game == Game::Cs2 && line.def_index == major::TOKEN {
+                item.set_supplemental_data(major::TOKENS_PER_ITEM.into());
+            }
             init.line_items.push(item);
         }
         Ok(init)
@@ -265,7 +271,12 @@ pub async fn buy(line: &impl Line, order: &Order) -> Result<Bought, BuyError> {
     if reply.result() != OK as i32 {
         let costs: Vec<String> = init.line_items.iter().map(|item| item.cost_in_local_currency().to_string()).collect();
         let currency = init.currency.map_or("省略".to_owned(), |id| id.to_string());
-        let detail = format!("country={} currency={currency} cost={}", order.country, costs.join("/"));
+        let mut detail = format!("country={} currency={currency} cost={}", order.country, costs.join("/"));
+        let items: Vec<String> = init.line_items.iter().map(|item| item.item_def_id().to_string()).collect();
+        detail.push_str(&format!(" item={}", items.join("/")));
+        if let Some(tokens) = init.line_items.iter().find_map(|item| item.supplemental_data) {
+            detail.push_str(&format!(" tokens={tokens}"));
+        }
         return Err(BuyError::before(format!("GC 不接受订单 result={}（{detail}）", reply.result())));
     }
     let transaction = reply.txn_id();
@@ -297,13 +308,20 @@ pub async fn buy(line: &impl Line, order: &Order) -> Result<Bought, BuyError> {
     Ok(Bought { transaction, items: reply.item_ids, wallet })
 }
 
-/// 件数太多的拆成几笔,每笔不超过 [`MAX_UNITS_PER_ORDER`] 件。
+/// 件数太多的拆成几笔,每笔不超过 [`MAX_UNITS_PER_ORDER`] 件。Major 代币每份单独一笔:
+/// 游戏里一笔只买一份,几份一起的价钱怎么算没有资料。
 pub fn split(lines: &[OrderLine]) -> Vec<Vec<OrderLine>> {
     let mut orders: Vec<Vec<OrderLine>> = Vec::new();
     let mut room = 0;
     for line in lines {
         let mut left = line.quantity;
+        let alone = line.def_index == major::TOKEN;
         while left > 0 {
+            if alone {
+                orders.push(vec![OrderLine { quantity: 1, ..line.clone() }]);
+                (left, room) = (left - 1, 0);
+                continue;
+            }
             if room == 0 {
                 orders.push(Vec::new());
                 room = MAX_UNITS_PER_ORDER;
@@ -501,7 +519,10 @@ pub(crate) mod tests {
             fake.reply(730, 2511, &reply);
         });
         let error = buy(&refused, &one).await.unwrap_err();
-        assert!(!error.maybe_paid && error.text.contains("result=8（country=CN currency=25 cost=100）"), "{error:?}");
+        assert!(
+            !error.maybe_paid && error.text.contains("result=8（country=CN currency=25 cost=100 item=1）"),
+            "{error:?}"
+        );
 
         let mut fake = shop(Game::Cs2, 77);
         fake.authorize_result = Ok(107);
@@ -665,6 +686,32 @@ pub(crate) mod tests {
             orders.iter().map(|order| order.iter().map(|line| (line.def_index, line.quantity)).collect()).collect();
         assert_eq!(units, [vec![(1, 15), (2, 5)], vec![(2, 20)], vec![(2, 5), (3, 1)]]);
         assert!(split(&[line(1, 0, 5)]).is_empty());
+    }
+
+    #[test]
+    fn tokens_are_ordered_one_by_one() {
+        let orders = split(&[line(1, 2, 5), line(major::TOKEN, 2, 1979), line(2, 3, 7)]);
+        let token = vec![line(major::TOKEN, 1, 1979)];
+        assert_eq!(orders, [vec![line(1, 2, 5)], token.clone(), token, vec![line(2, 3, 7)]]);
+    }
+
+    #[tokio::test]
+    async fn token_orders_say_how_many_tokens() {
+        let mut one = order(Game::Cs2, "MXN", vec![line(major::TOKEN, 1, 1979)]);
+        one.country = "MX".into();
+        let item = one.init().unwrap().line_items.remove(0);
+        // 5409 件数 1 价钱 1979,第 5 个字段 100 枚
+        assert_eq!(item.write_to_bytes().unwrap(), [0x08, 0xa1, 0x2a, 0x10, 1, 0x18, 0xbb, 0x0f, 0x28, 100]);
+        let other = order(Game::Cs2, "MXN", vec![line(4950, 1, 1979)]).init().unwrap();
+        assert_eq!(other.line_items[0].supplemental_data, None, "别的商品不带");
+
+        let refused = Fake::new(|fake, _, _| {
+            let mut reply = CMsgGCStorePurchaseInitResponse::new();
+            reply.set_result(2);
+            fake.reply(730, 2511, &reply);
+        });
+        let error = buy(&refused, &one).await.unwrap_err();
+        assert!(!error.maybe_paid && error.text.contains("cost=1979 item=5409 tokens=100"), "{error:?}");
     }
 
     #[tokio::test]
