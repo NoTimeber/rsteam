@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::db::now_iso;
-use crate::{Result, Store, account_key};
+use crate::{Result, Store};
 
 const PURPOSE: &str = "steam_session";
 
@@ -91,26 +91,6 @@ impl Store {
         self.db.execute("DELETE FROM steam_sessions WHERE session_key = ?", [session_key(name)])?;
         Ok(())
     }
-
-    /// 记下这个账号要不要保持在线;下次启动按它恢复登录。
-    pub fn set_want_online(&self, name: &str, online: bool) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO steam_login_intents (account_key, account_name, want_online, updated_at) VALUES (?, ?, ?, ?)
-             ON CONFLICT(account_key) DO UPDATE SET account_name = excluded.account_name,
-                want_online = excluded.want_online, updated_at = excluded.updated_at",
-            params![account_key(name), name.trim(), online, now_iso()],
-        )?;
-        Ok(())
-    }
-
-    /// 要恢复登录的账号名,按上次登录成功的先后。
-    pub fn want_online(&self) -> Result<Vec<String>> {
-        let mut statement = self.db.prepare(
-            "SELECT account_name FROM steam_login_intents WHERE want_online = 1 ORDER BY updated_at, account_key",
-        )?;
-        let rows = statement.query_map([], |row| row.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
 }
 
 #[cfg(test)]
@@ -126,9 +106,5 @@ mod tests {
         let back = store.session("Alice").unwrap().unwrap();
         assert_eq!((back.refresh_token.as_str(), back.steam_id.as_str()), ("t", ""));
         assert_eq!(back.other["cookies"][0], "a=1");
-        store.set_want_online("Alice", true).unwrap();
-        store.set_want_online("bob", true).unwrap();
-        store.set_want_online("bob", false).unwrap();
-        assert_eq!(store.want_online().unwrap(), ["Alice"]);
     }
 }

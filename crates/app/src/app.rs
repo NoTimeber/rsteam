@@ -104,10 +104,10 @@ impl ToolApp {
         app
     }
 
-    /// 把上次在线的账号登回来,再看看有没有新版本。
+    /// 接着上次没核实的付款和开着的悠悠开关,再看看有没有新版本。账号不自动登录。
     pub fn restore(&mut self) {
         if self.broken.is_none() {
-            self.core.restore();
+            self.core.check_time();
             self.core.start_uu();
             let Self { core, data, statuses, gcs, log, buygame, purchase, wallet, .. } = self;
             let mut cx = Cx { core, data, statuses, gcs, log };
@@ -1215,6 +1215,28 @@ mod tests {
         }
     }
 
+    /// 重开软件后账号都是离线,也不会自己去登录;开着自动发货的要提醒。
+    #[test]
+    fn nothing_logs_in_by_itself() {
+        let mut app = sample();
+        let token = store::UuToken::new("t", "7", "卖家", "", None);
+        app.core.store().save_uu_token(&token).unwrap();
+        app.core.store().save_uu_binding(&store::UuBinding::new("demo_user08", &token)).unwrap();
+        app.core.start_uu();
+        app.core.set_uu_job("demo_user08", crate::core::uu::Job::Cs2, true).unwrap();
+        app.statuses.clear();
+        app.page = Page::Uu;
+        let mut window = Window::new(app, theme::themes().0);
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(10));
+            window.settle();
+        }
+        assert!(window.app.statuses.values().all(|status| *status == Status::Offline));
+        window.shot("uu-offline");
+        window.click(1090.0, 107.0);
+        window.wait(|app| app.statuses.get("demo_user08").is_some_and(|status| *status != Status::Offline));
+    }
+
     #[test]
     fn uu_switches_and_removal_work() {
         let mut app = sample();
@@ -1226,7 +1248,8 @@ mod tests {
         let mut window = Window::new(app, theme::themes().0);
         window.click(711.0, 176.0);
         assert!(window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
-        window.click(711.0, 176.0);
+        // 账号离线,多了一行提醒,下面的都往下挪了
+        window.click(711.0, 230.0);
         assert!(!window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
         window.shot("uu-before-remove");
         window.click(1030.0, 192.0);

@@ -75,8 +75,7 @@ pub enum Next {
 pub struct Retry<'c> {
     comeback: &'c Comeback,
     online: watch::Receiver<u64>,
-    /// 一直试到连上为止:软件自己登回来的,和登录成功过的
-    persistent: bool,
+    /// 登录成功过:断了就一直试到连上为止
     been_online: bool,
     failures: u32,
     /// 这次断开期间已经说过的原因
@@ -84,17 +83,13 @@ pub struct Retry<'c> {
 }
 
 impl<'c> Retry<'c> {
-    pub fn new(comeback: &'c Comeback, persistent: bool) -> Self {
+    pub fn new(comeback: &'c Comeback) -> Self {
         let online = comeback.online.subscribe();
-        Self { comeback, online, persistent, been_online: false, failures: 0, told: None }
-    }
-
-    pub fn persistent(&self) -> bool {
-        self.persistent
+        Self { comeback, online, been_online: false, failures: 0, told: None }
     }
 
     pub fn reconnecting(&self) -> bool {
-        self.been_online || (self.persistent && self.failures > 0)
+        self.been_online
     }
 
     /// 马上要试一次;从这时起谁连上了都算。
@@ -103,7 +98,7 @@ impl<'c> Retry<'c> {
     }
 
     pub fn connected(&mut self) {
-        (self.persistent, self.been_online, self.failures, self.told) = (true, true, 0, None);
+        (self.been_online, self.failures, self.told) = (true, 0, None);
     }
 
     /// 在线时断了。
@@ -117,18 +112,17 @@ impl<'c> Retry<'c> {
     /// 登录没成。`replaced`:刚换了代理,值得马上再试。
     pub fn failed(&mut self, kind: FailKind, replaced: bool) -> Next {
         match kind {
-            FailKind::RateLimited if self.persistent => Next::Wait(Pause { time: LIMITED, early: false }),
+            FailKind::RateLimited if self.been_online => Next::Wait(Pause { time: LIMITED, early: false }),
             FailKind::Network => {
                 self.failures += 1;
                 let quick = !self.been_online && self.failures <= FIRST_RETRIES;
                 if quick || replaced {
                     return Next::Wait(Pause { time: FIRST_DELAY, early: false });
                 }
-                if !self.persistent {
+                if !self.been_online {
                     return Next::Stop;
                 }
-                let nth = if self.been_online { self.failures } else { self.failures - FIRST_RETRIES };
-                Next::Wait(Pause { time: reconnect_delay(nth), early: true })
+                Next::Wait(Pause { time: reconnect_delay(self.failures), early: true })
             }
             _ => Next::Stop,
         }
@@ -150,7 +144,7 @@ impl<'c> Retry<'c> {
         } else {
             sleep(pause.time).await;
         }
-        if self.persistent {
+        if self.been_online {
             self.comeback.turn().await;
         }
     }
@@ -177,7 +171,7 @@ mod tests {
     #[test]
     fn accounts_that_were_online_never_give_up() {
         let comeback = Comeback::default();
-        let mut retry = Retry::new(&comeback, false);
+        let mut retry = Retry::new(&comeback);
         retry.connected();
         assert_eq!(retry.lost(FailKind::Network).time.as_secs(), 5);
         let delays: Vec<u64> = (0..7).map(|_| seconds(retry.failed(FailKind::Network, false))).collect();
@@ -190,20 +184,14 @@ mod tests {
     }
 
     #[test]
-    fn restored_accounts_keep_trying_and_manual_ones_say_so() {
+    fn a_first_login_gives_up_soon() {
         let comeback = Comeback::default();
-        let mut restored = Retry::new(&comeback, true);
-        assert!(!restored.reconnecting());
-        let delays: Vec<u64> = (0..8).map(|_| seconds(restored.failed(FailKind::Network, false))).collect();
-        assert_eq!(delays, [1, 1, 60, 120, 240, 480, 600, 600]);
-        assert!(restored.reconnecting());
-
-        let mut manual = Retry::new(&comeback, false);
+        let mut manual = Retry::new(&comeback);
         assert_eq!(seconds(manual.failed(FailKind::Network, false)), 1);
         assert_eq!(seconds(manual.failed(FailKind::Network, false)), 1);
         assert_eq!(manual.failed(FailKind::Network, false), Next::Stop);
         assert!(!manual.reconnecting());
-        assert_eq!(Retry::new(&comeback, false).failed(FailKind::RateLimited, false), Next::Stop);
+        assert_eq!(Retry::new(&comeback).failed(FailKind::RateLimited, false), Next::Stop);
     }
 
     #[test]
@@ -211,7 +199,7 @@ mod tests {
         let comeback = Comeback::default();
         use FailKind::*;
         for kind in [NeedCode, WrongCode, WrongPassword, TokenRejected, Account, NoProxy] {
-            let mut retry = Retry::new(&comeback, true);
+            let mut retry = Retry::new(&comeback);
             retry.connected();
             assert_eq!(retry.failed(kind, false), Next::Stop, "{kind:?}");
         }
@@ -220,7 +208,7 @@ mod tests {
     #[test]
     fn the_same_reason_is_told_once_per_outage() {
         let comeback = Comeback::default();
-        let mut retry = Retry::new(&comeback, true);
+        let mut retry = Retry::new(&comeback);
         let mut told = |kinds: &[FailKind]| kinds.iter().filter(|kind| retry.tell(**kind)).count();
         assert_eq!(told(&[FailKind::Network; 500]), 1);
         assert_eq!(told(&[FailKind::RateLimited, FailKind::RateLimited]), 1);
@@ -235,7 +223,7 @@ mod tests {
         let started = Instant::now();
         let back_at = started + Duration::from_secs(7200);
         let account = move |index: u64| async move {
-            let mut retry = Retry::new(comeback, true);
+            let mut retry = Retry::new(comeback);
             retry.connected();
             // 掉线的时间略有先后
             sleep(Duration::from_secs(index * 20)).await;
@@ -252,7 +240,8 @@ mod tests {
         };
         let limited = async {
             sleep(Duration::from_secs(7100)).await;
-            let mut retry = Retry::new(comeback, true);
+            let mut retry = Retry::new(comeback);
+            retry.connected();
             let Next::Wait(pause) = retry.failed(FailKind::RateLimited, false) else { panic!("不该停") };
             retry.wait(pause).await;
             started.elapsed().as_secs()

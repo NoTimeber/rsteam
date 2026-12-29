@@ -43,8 +43,8 @@ impl Live {
     }
 }
 
-/// `delay` 之后开始登录;已经在登录或在线就什么都不做。`persistent`:网络不通就一直试,不停下来报失败。
-pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration, persistent: bool) {
+/// `delay` 之后开始登录;已经在登录或在线就什么都不做。
+pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration) {
     let key = account_key(name);
     let (orders, ordered) = unbounded_channel();
     let live = Live { cancel: CancellationToken::new(), refresh: Arc::default(), orders, ready: Arc::default() };
@@ -64,18 +64,15 @@ pub fn start(shared: &Arc<Shared>, name: &str, code: String, delay: Duration, pe
         }
         all.insert(key, live);
     }
-    tokio::spawn(task.run(code, delay, persistent));
+    tokio::spawn(task.run(code, delay));
 }
 
-/// 手动登出:不再自动重连,下次启动也不恢复。
+/// 手动登出:不再自动重连。
 pub fn stop(shared: &Shared, name: &str) {
     let key = account_key(name);
     let live = shared.live.lock().unwrap_or_else(PoisonError::into_inner).remove(&key);
     if let Some(live) = live {
         live.cancel.cancel();
-    }
-    if let Err(error) = shared.store().set_want_online(name, false) {
-        shared.log(Level::Error, format!("{name}：{error}"));
     }
     shared.send(Event::Status(key, Status::Offline));
 }
@@ -388,7 +385,7 @@ impl Task {
         }
     }
 
-    async fn run(self, code: String, delay: Duration, persistent: bool) {
+    async fn run(self, code: String, delay: Duration) {
         let cancel = self.cancel.clone();
         let last = tokio::select! {
             // 在线时由 hold 自己处理登出(要给 Steam 发登出消息),这里管的是登录途中和等重连时
@@ -398,7 +395,7 @@ impl Task {
                     self.status(Status::Queued);
                     self.unless_stopped(sleep(delay)).await?;
                 }
-                self.keep_online(code, persistent).await
+                self.keep_online(code).await
             } => last,
         };
         if self.cancel.is_cancelled() {
@@ -411,8 +408,8 @@ impl Task {
     }
 
     /// 返回最后停在什么状态。
-    async fn keep_online(&self, mut code: String, persistent: bool) -> Option<Status> {
-        let mut retry = Retry::new(&self.shared.comeback, persistent);
+    async fn keep_online(&self, mut code: String) -> Option<Status> {
+        let mut retry = Retry::new(&self.shared.comeback);
         loop {
             retry.begin();
             self.status(if retry.reconnecting() { Status::Reconnecting } else { Status::Connecting });
@@ -449,13 +446,9 @@ impl Task {
                 && self.unless_stopped(self.shared.replace_proxy(&self.name, Need::Login)).await?;
             let Next::Wait(pause) = retry.failed(failure.kind, replaced) else {
                 self.log(Level::Error, &failure);
-                if matches!(failure.kind, FailKind::WrongPassword | FailKind::Account) {
-                    // 下次启动也别再试了
-                    let _ = self.shared.store().set_want_online(&self.name, false);
-                }
                 return Some(Status::Failed(failure.text));
             };
-            if !retry.persistent() {
+            if !retry.reconnecting() {
                 self.log(Level::Warn, format!("{failure}，{} 后重试", spoken(pause)));
             } else {
                 self.status(Status::Reconnecting);
@@ -491,13 +484,10 @@ impl Task {
             session.steam_id.clone_from(&steam_id);
             session.refresh_token.clone_from(&token);
         });
-        {
-            let store = self.shared.store();
-            let saved =
-                store.set_want_online(&self.name, true).and_then(|()| store.update_profile(&self.name, &steam_id, ""));
-            if let Err(error) = saved {
-                self.log(Level::Error, error);
-            }
+        // 分开写:放在 if let 里会一直占着数据库
+        let saved = self.shared.store().update_profile(&self.name, &steam_id, "");
+        if let Err(error) = saved {
+            self.log(Level::Error, error);
         }
         self.log(Level::Success, "登录成功");
         self.status(Status::Online);

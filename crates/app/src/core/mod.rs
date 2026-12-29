@@ -53,7 +53,6 @@ use work::Work;
 
 /// 批量登录时账号之间隔多久(毫秒,最少和最多),每次随机
 const LOGIN_GAP: (u64, u64) = (500, 2000);
-const RESTORE_GAP: Duration = Duration::from_secs(3);
 /// 轮换代理检测时采样几次
 const ROTATING_SAMPLES: u32 = 3;
 const EXIT_WAIT: Duration = Duration::from_secs(2);
@@ -439,15 +438,11 @@ impl Core {
         });
     }
 
-    /// 启动时:对一下 Steam 时间,把上次在线的账号一个个登回来。
-    pub fn restore(&mut self) {
-        let names = self.store().want_online().unwrap_or_default();
-        let known = self.store().accounts().unwrap_or_default();
-        if known.is_empty() {
+    /// 启动时对一下 Steam 时间,验证码要用。账号都等用户自己登录。
+    pub fn check_time(&mut self) {
+        if self.store().accounts().unwrap_or_default().is_empty() {
             return;
         }
-        let keys: Vec<String> = known.iter().map(store::Account::key).collect();
-        let names: Vec<String> = names.into_iter().filter(|name| keys.contains(&account_key(name))).collect();
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
             match web::sync_time().await {
@@ -457,12 +452,6 @@ impl Core {
                 Some(_) => {}
                 None => shared.log(Level::Warn, "查不到 Steam 时间，验证码先按本机时间算"),
             }
-            if !names.is_empty() {
-                shared.log(Level::Info, format!("恢复上次在线的 {} 个账号", names.len()));
-            }
-            for (delay, name) in (0..).map(|index| RESTORE_GAP * index).zip(&names) {
-                online::start(&shared, name, String::new(), delay, true);
-            }
         });
     }
 
@@ -470,14 +459,14 @@ impl Core {
         let shared = Arc::clone(&self.shared);
         self.spawn(async move {
             for (delay, name) in login_delays().zip(&names) {
-                online::start(&shared, name, String::new(), delay, false);
+                online::start(&shared, name, String::new(), delay);
             }
         });
     }
 
     pub fn log_in_with_code(&mut self, name: String, code: String) {
         let shared = Arc::clone(&self.shared);
-        self.spawn(async move { online::start(&shared, &name, code, Duration::ZERO, false) });
+        self.spawn(async move { online::start(&shared, &name, code, Duration::ZERO) });
     }
 
     pub fn log_out(&self, name: &str) {
@@ -646,20 +635,18 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_pool_refuses_but_keeps_the_account_wanted() {
+    fn an_empty_pool_refuses_login() {
         let mut core = core();
         {
             let store = core.store();
             let mut config = store.proxies().unwrap();
             config.bind(&["Fake".into()], None);
             store.set_proxies(&config).unwrap();
-            store.set_want_online("Fake", true).unwrap();
         }
         core.log_in(vec!["Fake".into()]);
         let event = wait(&core, |event| matches!(event, Event::Status(_, Status::Failed(_))));
         let Event::Status(_, Status::Failed(reason)) = event else { unreachable!() };
         assert!(reason.contains("不直连"));
-        assert_eq!(core.store().want_online().unwrap().len(), 1, "只是没代理,下次启动还要登回来");
     }
 
     #[test]

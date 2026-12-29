@@ -34,7 +34,6 @@ fn opens_data_from_the_node_version() {
     assert_eq!(store.group_members().unwrap()["fake_one"], group.id);
     assert_eq!(store.mafile_secrets("fake_one").unwrap().unwrap().identity_secret, "aWRlbnRpdHk=");
     assert_eq!(store.session("Fake_One").unwrap().unwrap().refresh_token, "假的.refresh.token");
-    assert_eq!(store.want_online().unwrap(), ["Fake_One"]);
     let proxies = store.proxies().unwrap();
     assert_eq!(proxies.proxies[0].password, "p:w");
     assert!(matches!(&proxies.accounts["fake2"], Binding::Bind { proxy_ids, .. } if proxy_ids.len() == 1));

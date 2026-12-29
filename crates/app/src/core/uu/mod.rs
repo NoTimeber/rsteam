@@ -490,7 +490,7 @@ impl Shared {
     async fn wait_login(&self, key: &str, stop: &CancellationToken) {
         let started = Instant::now();
         while started.elapsed() < LOGIN_WAIT && !stop.is_cancelled() {
-            // 刚启动时恢复登录的任务可能还没建,先等一下再看
+            // 登录任务可能刚要建,先等一下再看
             sleep(Duration::from_secs(2)).await;
             let ready = self.facts().get(key).is_some_and(|facts| facts.web.is_some());
             if ready || !online::is_live(self, key) {

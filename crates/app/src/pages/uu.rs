@@ -194,6 +194,7 @@ impl UuPage {
                     .children(|_| {});
                 return;
             }
+            self.offline(ui, cx);
             let widths = Widths::of(ui.window_size().0);
             head(ui, &widths);
             ui.scroll().fill().children(|ui| {
@@ -245,6 +246,33 @@ impl UuPage {
         if narrow {
             self.interval(ui, cx);
         }
+    }
+
+    /// 开着自动发货却没登录的账号:每次打开软件都要自己登录,忘了就不会发货。
+    fn offline(&self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        let names: Vec<String> = self
+            .view
+            .accounts
+            .iter()
+            .filter(|account| account.job(Job::Cs2).on || account.job(Job::Tf2).on)
+            .filter(|account| !cx.status(&account.key).is_active())
+            .filter(|account| cx.data.rows.iter().any(|row| row.key == account.key))
+            .map(|account| account.name.clone())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let theme = ui.theme();
+        let color = theme.warning;
+        let card = ui.row().w_fill().px(12).py(8).gap(10).items_center().rounded_md().bg(color.alpha(0.12));
+        card.border(1, color.alpha(0.4)).children(|ui| {
+            ui.icon(IconName::Warning).text_color(color);
+            let text = format!("{} 个账号开着自动发货但没登录，登录后才会发货", names.len());
+            ui.text(text).truncate().w_fill().tooltip(names.join("、"));
+            if ui.button("登录这些账号").small().outline().clicked() {
+                cx.core.log_in(names);
+            }
+        });
     }
 
     fn interval(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
