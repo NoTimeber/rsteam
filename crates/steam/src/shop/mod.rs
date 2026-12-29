@@ -177,8 +177,8 @@ impl Order {
     /// 规则都是网页版实测出来的,不照做会回 result=8:美元是价目表的基准币种,不能带 currency;
     /// 别的带商店编号;purchase_type 不能带;每行的钱是单价乘数量。
     ///
-    /// Major 代币要另外说明买多少枚:游戏结账时买的是「5409(枚数)」。不带枚数时实测回 result=2,
-    /// 推断就是这个原因;枚数放在 supplemental_data 也是照公开的消息定义推断的,网页版没有带。
+    /// Major 代币不管买几份都是 1 件,总枚数放在 supplemental_data:游戏结账时买的是「5409(总枚数)」。
+    /// 不带枚数会回 result=2;带 100 枚已真实买成过,更多枚数的写法和价钱(按份数乘)是照这个推断的。
     fn init(&self) -> Result<CMsgGCStorePurchaseInit, String> {
         let mut init = CMsgGCStorePurchaseInit::new();
         init.set_country(self.country.clone());
@@ -194,7 +194,8 @@ impl Order {
             item.set_quantity(line.quantity);
             item.set_cost_in_local_currency(cost.ok_or("订单金额不对")?);
             if self.game == Game::Cs2 && line.def_index == major::TOKEN {
-                item.set_supplemental_data(major::TOKENS_PER_ITEM.into());
+                item.set_quantity(1);
+                item.set_supplemental_data(u64::from(line.quantity) * u64::from(major::TOKENS_PER_ITEM));
             }
             init.line_items.push(item);
         }
@@ -277,7 +278,12 @@ pub async fn buy(line: &impl Line, order: &Order) -> Result<Bought, BuyError> {
         if let Some(tokens) = init.line_items.iter().find_map(|item| item.supplemental_data) {
             detail.push_str(&format!(" tokens={tokens}"));
         }
-        return Err(BuyError::before(format!("GC 不接受订单 result={}（{detail}）", reply.result())));
+        let mut text = format!("GC 不接受订单 result={}（{detail}）", reply.result());
+        if init.line_items.iter().any(|item| item.supplemental_data.is_some()) {
+            // 游戏的结账界面有没激活的代币时不让再买;GC 是不是也拦,没有证实
+            text.push_str("。库存里如果有没激活的代币，先激活再买");
+        }
+        return Err(BuyError::before(text));
     }
     let transaction = reply.txn_id();
     if transaction == 0 {
@@ -308,20 +314,18 @@ pub async fn buy(line: &impl Line, order: &Order) -> Result<Bought, BuyError> {
     Ok(Bought { transaction, items: reply.item_ids, wallet })
 }
 
-/// 件数太多的拆成几笔,每笔不超过 [`MAX_UNITS_PER_ORDER`] 件。Major 代币每份单独一笔:
-/// 游戏里一笔只买一份,几份一起的价钱怎么算没有资料。
+/// 件数太多的拆成几笔,每笔不超过 [`MAX_UNITS_PER_ORDER`] 件。Major 代币单独一笔,多少份都不拆:
+/// 游戏也是一笔买够;拆成一份一笔时,用户买 4 份中途失败过。
 pub fn split(lines: &[OrderLine]) -> Vec<Vec<OrderLine>> {
     let mut orders: Vec<Vec<OrderLine>> = Vec::new();
     let mut room = 0;
     for line in lines {
         let mut left = line.quantity;
-        let alone = line.def_index == major::TOKEN;
+        if line.def_index == major::TOKEN && left > 0 {
+            orders.push(vec![line.clone()]);
+            (left, room) = (0, 0);
+        }
         while left > 0 {
-            if alone {
-                orders.push(vec![OrderLine { quantity: 1, ..line.clone() }]);
-                (left, room) = (left - 1, 0);
-                continue;
-            }
             if room == 0 {
                 orders.push(Vec::new());
                 room = MAX_UNITS_PER_ORDER;
@@ -689,10 +693,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn tokens_are_ordered_one_by_one() {
-        let orders = split(&[line(1, 2, 5), line(major::TOKEN, 2, 1979), line(2, 3, 7)]);
-        let token = vec![line(major::TOKEN, 1, 1979)];
-        assert_eq!(orders, [vec![line(1, 2, 5)], token.clone(), token, vec![line(2, 3, 7)]]);
+    fn tokens_are_one_order_of_their_own() {
+        let orders = split(&[line(1, 2, 5), line(major::TOKEN, 30, 1979), line(2, 3, 7)]);
+        assert_eq!(orders, [vec![line(1, 2, 5)], vec![line(major::TOKEN, 30, 1979)], vec![line(2, 3, 7)]]);
+        assert!(split(&[line(major::TOKEN, 0, 1979)]).is_empty());
     }
 
     #[tokio::test]
@@ -702,6 +706,8 @@ pub(crate) mod tests {
         let item = one.init().unwrap().line_items.remove(0);
         // 5409 件数 1 价钱 1979,第 5 个字段 100 枚
         assert_eq!(item.write_to_bytes().unwrap(), [0x08, 0xa1, 0x2a, 0x10, 1, 0x18, 0xbb, 0x0f, 0x28, 100]);
+        let four = order(Game::Cs2, "MXN", vec![line(major::TOKEN, 4, 1979)]).init().unwrap().line_items.remove(0);
+        assert_eq!((four.quantity(), four.cost_in_local_currency(), four.supplemental_data()), (1, 7916, 400));
         let other = order(Game::Cs2, "MXN", vec![line(4950, 1, 1979)]).init().unwrap();
         assert_eq!(other.line_items[0].supplemental_data, None, "别的商品不带");
 

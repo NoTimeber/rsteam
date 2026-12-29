@@ -809,7 +809,7 @@ async fn buy(desk: &impl Desk, game: Game, account: &mut TaskAccount) -> Result<
     if count > 1 {
         desk.log(
             Level::Info,
-            format!("{name}：共 {total} 件，分 {count} 笔下单（每笔最多 {MAX_UNITS_PER_ORDER} 件，代币每份单独一笔）"),
+            format!("{name}：共 {total} 件，分 {count} 笔下单（每笔最多 {MAX_UNITS_PER_ORDER} 件，代币单独一笔）"),
         );
     }
     let mut bought = 0;
