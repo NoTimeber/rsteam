@@ -1,5 +1,5 @@
 //! 设置个人资料:给勾选的账号批量改 Steam 名称、头像、简介、国家/地区。
-//! 先填写(统一填,或从资料库分配),再预览新旧对照、逐个调整,确认后一个个改。
+//! 先填写(统一填,或从资料库分配),再预览新旧对照、逐个调整,确认后按设的线程数改。
 
 mod library;
 mod plan;
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::Cx;
 use crate::core::Core;
-use crate::core::profile::{Job, Look, ProfileEvent, State, Want, saved_thumb};
+use crate::core::profile::{Job, Look, Pace, ProfileEvent, State, Want, saved_thumb};
 use crate::log::Level;
 use library::ListForm;
 use plan::{AVATAR, COUNTRY, Fill, LABELS, NAME, SUMMARY, Same};
@@ -31,6 +31,9 @@ const PICTURES: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 const CONFIRM: &str = "profile-start";
 const RESTORE: &str = "profile-restore";
 const GAPS: [(u64, &str); 4] = [(3, "间隔 3 秒"), (5, "间隔 5 秒"), (10, "间隔 10 秒"), (30, "间隔 30 秒")];
+
+/// 最多同时改几个账号
+const THREADS_MAX: usize = 50;
 
 /// 一个要改的账号。
 struct Line {
@@ -92,6 +95,8 @@ pub struct ProfilePage {
     /// 这次修改的编号,没开始是 0
     run: i64,
     gap: u64,
+    /// 同时改几个账号,记在本机
+    threads: usize,
     /// 停掉还在读的、还没改的
     stop: CancellationToken,
 }
@@ -121,6 +126,7 @@ impl Default for ProfilePage {
             edit: EditForm::default(),
             run: 0,
             gap: 5,
+            threads: 1,
             stop: CancellationToken::new(),
         }
     }
@@ -167,6 +173,10 @@ impl ProfilePage {
         self.names = names;
         self.look_for_backups(cx);
         self.load_library(ui, cx);
+        // 读不出来就用原来的,不影响改资料
+        if let Ok(Some(threads)) = cx.core.store().profile_threads() {
+            self.threads = threads.clamp(1, THREADS_MAX);
+        }
     }
 
     fn load_library(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
@@ -334,8 +344,9 @@ impl ProfilePage {
                 jobs.push((line.name.clone(), line.job()));
             }
         }
-        cx.log.push(Level::Info, format!("开始设置个人资料：{} 个账号", jobs.len()));
-        cx.core.change_profiles(self.run, jobs, Duration::from_secs(self.gap), self.stop.clone());
+        cx.log.push(Level::Info, format!("开始设置个人资料：{} 个账号（{} 线程）", jobs.len(), self.threads));
+        let pace = Pace { threads: self.threads, gap: Duration::from_secs(self.gap) };
+        cx.core.change_profiles(self.run, jobs, pace, self.stop.clone());
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {

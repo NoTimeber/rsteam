@@ -1567,7 +1567,14 @@ mod tests {
         assert!(plain != window.shot("profile-confirm")[5]);
         window.press(cpui::Key::Escape);
         assert_eq!(window.app.accounts.open_profile().plan().0, 0, "没确认不能开始");
+        // 线程数自己填,记在本机
+        window.click(size.0 - 304.0, PREVIEW_Y);
+        window.press(cpui::Key::Backspace);
+        window.type_text("8");
+        // 不按回车,直接点开始也算数
         window.click(size.0 - 76.0, PREVIEW_Y);
+        assert_eq!(window.app.core.store().profile_threads().unwrap(), Some(8));
+        window.shot("profile-confirm-threads");
         window.click(798.0, 463.0);
         window.shot("profile-running");
         let (run, names, states) = window.app.accounts.open_profile().plan();

@@ -1,7 +1,9 @@
-//! 批量改 Steam 个人资料:读现在的样子、一个个慢慢改、改之前存下原样好还原。
+//! 批量改 Steam 个人资料:读现在的样子、慢慢改、改之前存下原样好还原。
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine;
@@ -9,7 +11,7 @@ use base64::prelude::BASE64_STANDARD;
 use cpui::{Bitmap, ClipboardImage};
 use steam::profile::{Editor, Place, Profile, ProfileError};
 use store::{ProfileBackup, account_key};
-use tokio::task::spawn_blocking;
+use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +44,13 @@ pub enum Job {
     Change(Want),
     /// 改回最近一次修改前的样子
     Restore,
+}
+
+/// 改得多快:同时改几个账号,每个线程改完一个歇多久再改下一个。
+#[derive(Debug, Clone, Copy)]
+pub struct Pace {
+    pub threads: usize,
+    pub gap: Duration,
 }
 
 /// 一个账号现在的资料。
@@ -169,43 +178,84 @@ impl Core {
         });
     }
 
-    /// 一个个改,中间隔 `gap`。`run` 是这次修改的编号(开始的时间,毫秒);重试沿用原来的,免得盖掉原样。
-    pub fn change_profiles(&mut self, run: i64, jobs: Vec<(String, Job)>, gap: Duration, stop: CancellationToken) {
+    /// 开始改,怎么排队见 [`Pace`]。`run` 是这次修改的编号(开始的时间,毫秒);重试沿用原来的,免得盖掉原样。
+    pub fn change_profiles(&mut self, run: i64, jobs: Vec<(String, Job)>, pace: Pace, stop: CancellationToken) {
         let shared = Arc::clone(&self.shared);
-        self.spawn_work("设置个人资料", async move { shared.change_all(run, jobs, gap, &stop, None).await });
+        self.spawn_work("设置个人资料", async move { shared.change_all(run, jobs, pace, &stop, None).await });
+    }
+}
+
+/// 一次修改里几个线程共用的。
+struct Batch {
+    run: i64,
+    gap: Duration,
+    jobs: Mutex<VecDeque<(String, Job)>>,
+    /// 连着几个账号被限流
+    limited: AtomicU32,
+    /// 点了停止,或者被限流
+    halt: CancellationToken,
+    base: Option<String>,
+}
+
+impl Batch {
+    fn take(&self) -> Option<(String, Job)> {
+        self.jobs.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
     }
 }
 
 impl Shared {
     async fn change_all(
-        &self,
+        self: &Arc<Self>,
         run: i64,
         jobs: Vec<(String, Job)>,
-        gap: Duration,
+        pace: Pace,
         stop: &CancellationToken,
         base: Option<&str>,
     ) {
-        let (mut limited, mut first) = (0, true);
-        for (name, job) in jobs {
-            let progress = |state| self.send(Event::Profile(ProfileEvent::Progress(run, account_key(&name), state)));
-            if !first && limited < LIMITED_MAX {
+        let threads = pace.threads.clamp(1, jobs.len().max(1));
+        let batch = Arc::new(Batch {
+            run,
+            gap: pace.gap,
+            jobs: Mutex::new(jobs.into()),
+            limited: AtomicU32::new(0),
+            halt: stop.child_token(),
+            base: base.map(str::to_owned),
+        });
+        let mut workers = JoinSet::new();
+        for _ in 0..threads {
+            let (shared, batch) = (Arc::clone(self), Arc::clone(&batch));
+            workers.spawn(async move { shared.change_some(&batch).await });
+        }
+        while workers.join_next().await.is_some() {}
+    }
+
+    /// 一个线程:改完一个歇一下再拿下一个,直到没有了。
+    async fn change_some(&self, batch: &Batch) {
+        let mut first = true;
+        while let Some((name, job)) = batch.take() {
+            let progress =
+                |state| self.send(Event::Profile(ProfileEvent::Progress(batch.run, account_key(&name), state)));
+            if !first {
                 tokio::select! {
-                    () = sleep(gap) => {}
-                    () = stop.cancelled() => {}
+                    () = sleep(batch.gap) => {}
+                    () = batch.halt.cancelled() => {}
                 }
             }
             first = false;
-            if limited >= LIMITED_MAX || stop.is_cancelled() {
+            if batch.halt.is_cancelled() {
                 progress(State::Skipped);
                 continue;
             }
             progress(State::Running);
+            let base = batch.base.as_deref();
             let result = match &job {
-                Job::Change(want) => self.change(run, &name, want, base).await,
+                Job::Change(want) => self.change(batch.run, &name, want, base).await,
                 Job::Restore => self.restore_profile(&name, base).await,
             };
-            limited = if matches!(result, Err(Fault::Limited(_))) { limited + 1 } else { 0 };
-            if limited == LIMITED_MAX {
+            if !matches!(result, Err(Fault::Limited(_))) {
+                batch.limited.store(0, Relaxed);
+            } else if batch.limited.fetch_add(1, Relaxed) + 1 == LIMITED_MAX {
+                batch.halt.cancel();
                 self.log(Level::Warn, "设置个人资料：连着被 Steam 限流，后面的账号先不改了，过一会再重试");
             }
             progress(match result {
@@ -558,6 +608,10 @@ mod tests {
         Core::new(store)
     }
 
+    fn pace(threads: usize, seconds: u64) -> Pace {
+        Pace { threads, gap: Duration::from_secs(seconds) }
+    }
+
     fn states(core: &Core) -> Vec<(String, State)> {
         let progress = |event| match event {
             Event::Profile(ProfileEvent::Progress(_, key, state)) if state != State::Running => Some((key, state)),
@@ -587,7 +641,7 @@ mod tests {
             Want { name: Some("新名".into()), avatar: Some(file.clone()), summary: None, country: Some("US".into()) };
         let stop = CancellationToken::new();
         let go = async |run, job| {
-            core.shared.change_all(run, vec![("Fake".into(), job)], Duration::ZERO, &stop, Some(&base)).await;
+            core.shared.change_all(run, vec![("Fake".into(), job)], pace(1, 0), &stop, Some(&base)).await;
             states(&core).remove(0).1
         };
         let State::Failed(reason) = go(1, Job::Change(want.clone())).await else { panic!() };
@@ -627,15 +681,43 @@ mod tests {
             ["a", "b", "c", "d"].map(|name| (name.to_owned(), job.clone())).into()
         };
         let stop = CancellationToken::new();
-        core.shared.change_all(1, jobs(), Duration::ZERO, &stop, Some(&base)).await;
+        core.shared.change_all(1, jobs(), pace(1, 0), &stop, Some(&base)).await;
         let seen = states(&core);
         assert!(seen[..2].iter().all(|(_, state)| matches!(state, State::Failed(reason) if reason.contains("限流"))));
         assert!(seen[2..].iter().all(|(_, state)| *state == State::Skipped));
         assert_eq!((seen.len(), fake.lock().unwrap().requests), (4, 2));
         stop.cancel();
-        core.shared.change_all(2, jobs(), Duration::from_secs(60), &stop, Some(&base)).await;
+        core.shared.change_all(2, jobs(), pace(3, 60), &stop, Some(&base)).await;
         assert!(states(&core).iter().all(|(_, state)| *state == State::Skipped));
         assert_eq!(fake.lock().unwrap().requests, 2);
+    }
+
+    /// 几个线程一起改:同时不超过设的数量,每个账号正好改一次。
+    #[tokio::test]
+    async fn several_accounts_at_once() {
+        let fake = Arc::new(Mutex::new(Fake { name: "原名".into(), ..Fake::default() }));
+        let base = serve(Arc::clone(&fake)).await;
+        let names: Vec<String> = (0..7).map(|at| format!("n{at}")).collect();
+        let core = core(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let job = Job::Change(Want { name: Some("新名".into()), ..Want::default() });
+        let jobs = names.iter().map(|name| (name.clone(), job.clone())).collect();
+        core.shared.change_all(1, jobs, pace(3, 0), &CancellationToken::new(), Some(&base)).await;
+        let (mut busy, mut most, mut done) = (0, 0, Vec::new());
+        for event in core.drain() {
+            match event {
+                Event::Profile(ProfileEvent::Progress(_, _, State::Running)) => busy += 1,
+                Event::Profile(ProfileEvent::Progress(_, key, state)) => {
+                    assert_eq!(state, State::Done);
+                    busy -= 1;
+                    done.push(key);
+                }
+                _ => {}
+            }
+            most = most.max(busy);
+        }
+        done.sort();
+        assert_eq!((most, done), (3, names));
+        assert!(core.store().profile_backup("n6").unwrap().is_some(), "每个都存了原样");
     }
 
     /// 没登录过的直接说明,不会去等。
@@ -643,7 +725,7 @@ mod tests {
     async fn accounts_without_a_login_fail() {
         let core = Core::new(Store::in_memory().unwrap());
         let jobs = vec![("Fake".to_owned(), Job::Change(Want::default()))];
-        core.shared.change_all(1, jobs, Duration::ZERO, &CancellationToken::new(), None).await;
+        core.shared.change_all(1, jobs, pace(1, 0), &CancellationToken::new(), None).await;
         assert!(matches!(&states(&core)[..], [(_, State::Failed(reason))] if reason.contains("先登录")));
     }
 

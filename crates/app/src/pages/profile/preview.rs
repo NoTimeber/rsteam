@@ -4,8 +4,8 @@ use cpui::{IconName, TableColumn, Ui};
 
 use super::plan::{self, check_name};
 use super::{
-    CONFIRM, Cx, GAPS, Line, Look, ProfilePage, RESTORE, State, Step, Want, country_name, country_options, file_name,
-    pick_picture, thumb,
+    CONFIRM, Cx, GAPS, Line, Look, ProfilePage, RESTORE, State, Step, THREADS_MAX, Want, country_name, country_options,
+    file_name, pick_picture, thumb,
 };
 use crate::pages::{footer, icon_button};
 
@@ -93,19 +93,28 @@ impl ProfilePage {
                         text.push_str(&format!(" · {label} {count}"));
                     }
                 }
-                ui.text(text).font_semibold();
+                ui.text(&text).font_semibold().truncate().tooltip(&text);
             }
             ui.spacer();
             if running {
                 let stopping = self.stop.is_cancelled();
                 let label = if stopping { "正在停…" } else { "停止" };
                 let button = ui.button(label).icon(IconName::Stop).outline().disabled(stopping);
-                if button.tooltip("正在改的这个会改完，后面的不改").clicked() {
+                if button.tooltip("正在改的会改完，后面的不改").clicked() {
                     self.stop.cancel();
                 }
                 return;
             }
-            ui.select(&mut self.gap, &GAPS).w(130);
+            ui.text("线程").text_sm().muted();
+            let threads = ui.number_input(&mut self.threads, 1..=THREADS_MAX).no_steppers().w(56);
+            let tip = format!("同时改几个账号，1 到 {THREADS_MAX}。没用代理时开多了容易被 Steam 限流");
+            if threads.tooltip(tip).changed() {
+                let saved = cx.core.store().set_profile_threads(self.threads);
+                if let Err(error) = saved {
+                    cx.failed(ui, format!("线程数没存上：{error}"));
+                }
+            }
+            ui.select(&mut self.gap, &GAPS).w(130).tooltip("每个线程改完一个账号，隔多久再改下一个");
             if started {
                 let left = self.tally()[1..].iter().sum::<usize>();
                 if left > 0 && ui.button(format_args!("重试没成的（{left}）")).primary().clicked() {
@@ -123,7 +132,9 @@ impl ProfilePage {
 
     fn confirm_start(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let count = self.lines.len();
-        let minutes = (count as u64 * (self.gap + 3)).div_ceil(60);
+        let threads = self.threads.min(count.max(1));
+        let minutes = (count.div_ceil(threads) as u64 * (self.gap + 3)).div_ceil(60);
+        let pace = if threads > 1 { format!("同时改 {threads} 个") } else { "一个个改".to_owned() };
         let mut fields = Vec::new();
         for (label, wanted) in plan::LABELS.into_iter().zip([
             (|line: &Line| line.want.name.is_some()) as fn(&Line) -> bool,
@@ -140,14 +151,14 @@ impl ProfilePage {
         let start = ui
             .alert_dialog(CONFIRM, format_args!("修改 {count} 个账号的资料？"))
             .description(format_args!(
-                "要改：{fields}。会一个个改，大约 {minutes} 分钟。改之前先把原来的资料存在本机，之后可以还原。"
+                "要改：{fields}。会{pace}，大约 {minutes} 分钟。改之前先把原来的资料存在本机，之后可以还原。"
             ))
             .confirm("开始修改")
             .cancel("取消")
             .confirmed();
         let restore = ui
             .alert_dialog(RESTORE, format_args!("还原 {count} 个账号的资料？"))
-            .description(format_args!("要还原：{fields}。会改回最近一次修改前的样子，大约 {minutes} 分钟。"))
+            .description(format_args!("要还原：{fields}。会改回最近一次修改前的样子，{pace}，大约 {minutes} 分钟。"))
             .confirm("开始还原")
             .cancel("取消")
             .confirmed();

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Result, Store, account_key};
 
 const LIBRARY: &str = "desktop.profile.library";
+const THREADS: &str = "desktop.profile.threads";
 /// 每个账号最多留几次;最早那次总是留着
 const KEPT: usize = 5;
 
@@ -49,6 +50,15 @@ impl Store {
 
     pub fn set_profile_library(&self, library: &ProfileLibrary) -> Result<()> {
         self.set_setting(LIBRARY, library)
+    }
+
+    /// 批量改资料时同时改几个账号。
+    pub fn profile_threads(&self) -> Result<Option<usize>> {
+        self.setting(THREADS)
+    }
+
+    pub fn set_profile_threads(&self, threads: usize) -> Result<()> {
+        self.set_setting(THREADS, &threads)
     }
 
     fn profile_backups(&self, name: &str) -> Result<Vec<ProfileBackup>> {
@@ -132,5 +142,8 @@ mod tests {
         let library = ProfileLibrary { names: vec!["甲".into()], next: [1, 0, 0, 0], ..ProfileLibrary::default() };
         store.set_profile_library(&library).unwrap();
         assert_eq!(store.profile_library().unwrap(), library);
+        assert_eq!(store.profile_threads().unwrap(), None);
+        store.set_profile_threads(8).unwrap();
+        assert_eq!(store.profile_threads().unwrap(), Some(8));
     }
 }
