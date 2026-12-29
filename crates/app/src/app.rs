@@ -1473,6 +1473,67 @@ mod tests {
         window.shot("purchase-major");
     }
 
+    /// 再登录 40 个账号,名字和余额都是编的。
+    fn crowd(app: &mut ToolApp) -> Vec<String> {
+        let names: Vec<String> = (1..=40).map(|i| format!("crowd_{:02}", i)).collect();
+        let accounts: Vec<store::NewAccount> = names
+            .iter()
+            .map(|name| store::NewAccount { name: name.clone(), password: "fake".into(), shared_secret: String::new() })
+            .collect();
+        let store = app.core.store();
+        store.import_accounts(&accounts, "test").unwrap();
+        for (at, name) in names.iter().enumerate() {
+            let (balance, currency) = if at % 3 == 0 { (76.22, 3) } else { (162.96, 23) };
+            store.update_wallet(name, true, Some(balance), Some(currency)).unwrap();
+        }
+        drop(store);
+        for name in &names {
+            app.handle(Event::Status(name.clone(), Status::Online));
+        }
+        app.data = app.core.snapshot().unwrap();
+        names
+    }
+
+    /// 选了几十个账号也只占一行。
+    #[test]
+    fn many_picked_accounts_take_one_line() {
+        let light = theme::themes().0;
+        let mut window = with_purchase(light, (1300.0, 820.0));
+        let names = crowd(&mut window.app);
+        window.app.purchase.pick(&names);
+        window.settle();
+        let closed = window.shot("crowd-purchase");
+        window.click(1010.0, 154.0);
+        window.shot("crowd-open");
+        // 点名字、点勾选框都只算一次
+        window.click(1000.0, 238.0);
+        assert_eq!(window.app.purchase.chosen().last().map(String::as_str), Some("demo_user01"));
+        assert_eq!(window.app.purchase.chosen().len(), 41);
+        window.click(922.0, 238.0);
+        assert_eq!(window.app.purchase.chosen(), names);
+        // 搜出来再取消
+        window.click(990.0, 202.0);
+        window.type_text("crowd_40");
+        window.click(1000.0, 238.0);
+        assert_eq!(window.app.purchase.chosen(), &names[..39]);
+        window.press(cpui::Key::Escape);
+        window.shot("crowd-closed");
+        assert_eq!(window.app.purchase.chosen().len(), 39);
+        assert!(closed != window.shot("crowd-closed"));
+        let mut window = with_games(light, (1300.0, 820.0));
+        let names = crowd(&mut window.app);
+        window.app.buygame.pick(&names);
+        window.settle();
+        window.shot("crowd-buygame");
+        for (tab, name) in [(0, "crowd-buy"), (2, "crowd-listings")] {
+            let mut window = with_market(light, tab, (1300.0, 820.0));
+            let names = crowd(&mut window.app);
+            window.app.market.pick(&names);
+            window.settle();
+            window.shot(name);
+        }
+    }
+
     const ADD: (f32, f32) = (740.0, 279.0);
     const SUBMIT: (f32, f32) = (1226.0, 116.0);
     const CONFIRM: (f32, f32) = (798.0, 463.0);

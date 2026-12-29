@@ -451,6 +451,24 @@ impl PurchasePage {
         self.shelves[0].catalog = Some(catalog);
     }
 
+    /// 选上这些账号,每个的购物车放两件一样的。
+    pub fn pick(&mut self, keys: &[String]) {
+        use crate::core::purchase::Goods;
+
+        self.selected = keys.to_vec();
+        let goods: Vec<Goods> = self.shelves[0].catalog.as_ref().unwrap().items[..2]
+            .iter()
+            .map(|item| Goods { def_index: item.def_index, name: item.name.clone(), quantity: 1, price: 0 })
+            .collect();
+        for key in &keys[..keys.len() - 3] {
+            self.cart.put(Game::Cs2, key, goods.clone());
+        }
+    }
+
+    pub fn chosen(&self) -> &[String] {
+        &self.selected
+    }
+
     pub fn unsure_count(&self) -> usize {
         self.unsure.len()
     }

@@ -6,6 +6,7 @@ pub mod close;
 pub mod inventory;
 pub mod list;
 pub mod market;
+pub mod picker;
 pub mod profile;
 pub mod proxies;
 pub mod purchase;

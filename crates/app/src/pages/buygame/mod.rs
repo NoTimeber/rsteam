@@ -5,6 +5,7 @@ use cpui::{Align, IconName, TableColumn, Ui};
 use steam::checkout::{Package, Paid};
 use store::{UnsurePayment, account_key};
 
+use super::picker::{AccountPicker, Choice};
 use super::{Cx, icon_button};
 use crate::core::Status;
 use crate::core::buygame::{GameEvent, Progress, Region, State};
@@ -32,10 +33,11 @@ struct Seat {
 }
 
 impl Seat {
-    fn label(&self) -> String {
+    /// 选账号时写在名字后面的。
+    fn note(&self) -> String {
         match self.balance {
-            Some(balance) => format!("{} · 余额 {}", self.name, money::format(balance, self.currency)),
-            None => format!("{} · 余额未知", self.name),
+            Some(balance) => format!("余额 {}", money::format(balance, self.currency)),
+            None => "余额未知".to_owned(),
         }
     }
 }
@@ -126,6 +128,7 @@ pub struct BuyGamePage {
     pub gained: f32,
     /// 选中账号的键,按选的先后;价格按第一个的区域查
     selected: Vec<String>,
+    picker: AccountPicker,
     typed: String,
     games: Vec<Game>,
     /// 价格是按哪个账号查的
@@ -146,6 +149,7 @@ impl Default for BuyGamePage {
         Self {
             gained: 0.0,
             selected: Vec::new(),
+            picker: AccountPicker::default(),
             typed: String::new(),
             games: Vec::new(),
             priced_for: String::new(),
@@ -424,15 +428,19 @@ impl BuyGamePage {
             ui.heading("购买配置");
             ui.text("购买账户（可多选；价格按第一个选的账号所在区域解析）").text_sm().muted();
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                let options: Vec<(String, String)> =
-                    seats.iter().map(|seat| (seat.key.clone(), seat.label())).collect();
+                let choices = seats.iter().map(|seat| Choice {
+                    key: seat.key.clone(),
+                    name: seat.name.clone(),
+                    note: seat.note(),
+                    locked: "",
+                });
+                let choices: Vec<Choice> = choices.collect();
                 let hint = if seats.is_empty() {
                     "暂无在线账户，先在账户页登录"
                 } else {
                     "请选择在线账户"
                 };
-                let accounts = ui.multi_combobox(&mut self.selected, &options).placeholder(hint);
-                accounts.disabled(seats.is_empty()).w_fill();
+                self.picker.show(ui, &mut self.selected, &choices, hint);
                 if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
                     self.selected = seats.iter().map(|seat| seat.key.clone()).collect();
                 }
@@ -615,6 +623,10 @@ impl BuyGamePage {
 
 #[cfg(test)]
 impl BuyGamePage {
+    pub fn pick(&mut self, keys: &[String]) {
+        self.selected = keys.to_vec();
+    }
+
     /// 编的账号、游戏和一次购买的结果。
     pub fn put_sample(&mut self, accounts: &[&str]) {
         self.selected = accounts.iter().map(|key| (*key).to_owned()).collect();

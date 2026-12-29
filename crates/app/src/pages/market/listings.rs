@@ -8,6 +8,7 @@ use steam::market::{Listing, ListingStatus};
 use super::{Tools, minute, panel, price, table_height, thumb};
 use crate::core::market::MarketEvent;
 use crate::log::Level;
+use crate::pages::picker::{AccountPicker, Choice};
 use crate::pages::{Cx, TICK_INSET, icon_button, tick};
 
 const PAGE: usize = 50;
@@ -22,6 +23,7 @@ const STATUSES: [(Option<ListingStatus>, &str); 4] = [
 pub struct ListingsTab {
     /// 选中账号的键
     accounts: Vec<String>,
+    picker: AccountPicker,
     /// 第一次进来默认全选并读取
     started: bool,
     loading: HashSet<String>,
@@ -96,6 +98,11 @@ impl ListingsTab {
     }
 
     #[cfg(test)]
+    pub fn pick(&mut self, keys: &[String]) {
+        self.accounts = keys.to_vec();
+    }
+
+    #[cfg(test)]
     pub fn put_sample(&mut self, account: &str) {
         (self.started, self.accounts) = (true, vec![account.to_owned()]);
         let statuses = [ListingStatus::Active, ListingStatus::ToConfirm, ListingStatus::OnHold];
@@ -146,10 +153,15 @@ impl ListingsTab {
     }
 
     fn sources(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &Tools<'_>) {
-        let options: Vec<(String, String)> =
-            tools.seats.iter().map(|seat| (seat.key.clone(), seat.name.clone())).collect();
+        let choices = tools.seats.iter().map(|seat| Choice {
+            key: seat.key.clone(),
+            name: seat.name.clone(),
+            note: String::new(),
+            locked: "",
+        });
+        let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.multi_combobox(&mut self.accounts, &options).placeholder("选账号").w_fill();
+            self.picker.show(ui, &mut self.accounts, &choices, "选账号");
             if ui.button("全选").small().ghost().clicked() {
                 self.accounts = tools.seats.iter().map(|seat| seat.key.clone()).collect();
             }

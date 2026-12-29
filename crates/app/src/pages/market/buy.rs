@@ -10,6 +10,7 @@ use super::book::{Book, Side};
 use super::{Seat, Tools, chart, maybe_price, panel, parse_price, plain, price, table_height};
 use crate::core::market::{Bid, MarketEvent, Topic};
 use crate::log::Level;
+use crate::pages::picker::{AccountPicker, Choice};
 use crate::pages::{Cx, icon_button};
 use cpui::IconName;
 
@@ -22,6 +23,7 @@ const LISTED: usize = 8;
 pub struct BuyTab {
     /// 选中账号的键,按选的先后
     selected: Vec<String>,
+    picker: AccountPicker,
     search: Search,
     book: [bool; 2],
     price: String,
@@ -48,6 +50,7 @@ impl Default for BuyTab {
     fn default() -> Self {
         Self {
             selected: Vec::new(),
+            picker: AccountPicker::default(),
             search: Search::default(),
             book: [false; 2],
             price: String::new(),
@@ -328,18 +331,22 @@ impl BuyTab {
     }
 
     fn accounts(&mut self, ui: &mut Ui<'_>, tools: &Tools<'_>, picked: &[Seat]) {
-        let options: Vec<(String, String)> = tools.seats.iter().map(|seat| (seat.key.clone(), seat.label())).collect();
         // 一张求购单只能按一种币种填价
         let currency = picked.first().map(|seat| seat.currency);
-        let locked: Vec<String> = tools
-            .seats
-            .iter()
-            .filter(|seat| currency.is_some_and(|currency| seat.currency != currency) || seat.currency == 0)
-            .map(|seat| seat.key.clone())
-            .collect();
+        let choices = tools.seats.iter().map(|seat| Choice {
+            key: seat.key.clone(),
+            name: seat.name.clone(),
+            note: seat.note(),
+            locked: match currency {
+                _ if seat.currency == 0 => "不知道币种",
+                Some(currency) if seat.currency != currency => "币种不同",
+                _ => "",
+            },
+        });
+        let choices: Vec<Choice> = choices.collect();
         ui.text("求购账户（可多选，限同一币种）").text_sm().muted();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.multi_combobox(&mut self.selected, &options).disabled_options(&locked).placeholder("选账号").w_fill();
+            self.picker.show(ui, &mut self.selected, &choices, "选账号");
             if ui.button("全选").small().ghost().clicked() {
                 let mut usable = tools.seats.iter().filter(|seat| seat.currency != 0).peekable();
                 let target = currency.or(usable.peek().map(|seat| seat.currency));
@@ -587,6 +594,11 @@ impl BuyTab {
                 self.cancel = None;
             }
         }
+    }
+
+    #[cfg(test)]
+    pub fn pick(&mut self, keys: &[String]) {
+        self.selected = keys.to_vec();
     }
 
     #[cfg(test)]

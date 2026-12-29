@@ -51,6 +51,14 @@ struct Seat {
 }
 
 impl Seat {
+    /// 选账号时写在名字后面的。
+    fn note(&self) -> String {
+        match self.balance {
+            Some(cents) => format!("余额 {}", price(cents, self.currency)),
+            None => "余额未知".to_owned(),
+        }
+    }
+
     fn label(&self) -> String {
         match self.balance {
             Some(cents) => format!("{}（{}）", self.name, price(cents, self.currency)),
@@ -227,6 +235,11 @@ impl MarketPage {
     /// 求购里选了哪件商品
     pub fn product(&self) -> Option<&str> {
         self.buy.product()
+    }
+
+    pub fn pick(&mut self, keys: &[String]) {
+        self.buy.pick(keys);
+        self.listings.pick(keys);
     }
 
     /// 出售:没核对过的有几种,正在上架吗

@@ -6,13 +6,18 @@ use cpui::Ui;
 use steam::gc::Game;
 use steam::shop::items::Item;
 
-use super::{ROW, Seat, arrow, at, head, line, list_height};
+use super::{ROW, Seat, arrow, at, line, list_height};
 use crate::core::purchase::{Cart, Catalog, Goods, MAX_QUANTITY, Task, afford, cost, units};
 use crate::log::Level;
 use crate::money;
 use crate::pages::Cx;
+use crate::pages::picker::{AccountPicker, Choice};
 
 const CONFIRM: &str = "submit-purchase";
+/// 金额、件数和右边按钮几列的宽度
+const MONEY: f32 = 84.0;
+const UNITS: f32 = 36.0;
+const CLEAR: f32 = 52.0;
 /// 确认框里最多列几个账号
 const LISTED: usize = 8;
 
@@ -21,6 +26,7 @@ pub struct CartPanel {
     /// 每个游戏:账号键 → 商品
     carts: [BTreeMap<String, Vec<Goods>>; 2],
     expanded: HashSet<String>,
+    picker: AccountPicker,
     /// 点了提交、等确认的,和说明
     pending: Option<(Vec<Cart>, String)>,
     /// 刚开始的任务
@@ -35,6 +41,24 @@ fn settled(goods: &[Goods], seat: &Seat, catalog: &Catalog) -> Vec<Goods> {
         Some(Goods { name: item.name.clone(), price, ..one.clone() })
     });
     afford(&priced.collect::<Vec<_>>(), seat.balance.unwrap_or(i64::MAX))
+}
+
+/// 各币种分开加,不同币种不能加在一起。
+fn totals(costs: impl Iterator<Item = (&'static str, i64)>) -> String {
+    let mut totals: Vec<(&str, i64)> = Vec::new();
+    for (currency, cents) in costs {
+        match totals.iter_mut().find(|(known, _)| *known == currency) {
+            Some(total) => total.1 += cents,
+            None => totals.push((currency, cents)),
+        }
+    }
+    let texts: Vec<String> = totals.into_iter().map(|(currency, cents)| money::cents(cents, currency)).collect();
+    texts.join(" + ")
+}
+
+/// 靠右的一格。
+fn right(ui: &mut Ui<'_>, width: f32, content: impl FnOnce(&mut Ui<'_>)) {
+    ui.row().w(width).justify_end().children(content);
 }
 
 /// 确认框里的话。
@@ -133,10 +157,13 @@ impl CartPanel {
             }
         });
 
-        let options: Vec<(String, String)> = seats
-            .iter()
-            .map(|seat| (seat.key.clone(), format!("{} · 余额 {}", seat.name, seat.balance_text())))
-            .collect();
+        let choices = seats.iter().map(|seat| Choice {
+            key: seat.key.clone(),
+            name: seat.name.clone(),
+            note: format!("余额 {}", seat.balance_text()),
+            locked: "",
+        });
+        let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text("购买账户").text_sm().muted();
             let hint = if seats.is_empty() {
@@ -144,7 +171,7 @@ impl CartPanel {
             } else {
                 "请选择在线账户"
             };
-            ui.multi_combobox(selected, &options).placeholder(hint).w_fill();
+            self.picker.show(ui, selected, &choices, hint);
             if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
                 *selected = seats.iter().map(|seat| seat.key.clone()).collect();
             }
@@ -152,49 +179,72 @@ impl CartPanel {
                 selected.clear();
             }
         });
-        let count: u32 = picked.iter().filter_map(|seat| carts.get(&seat.key)).map(|goods| units(goods)).sum();
-        ui.flow().w_fill().gap(12).children(|ui| {
-            for text in [
-                format!("游戏：{}", game.label()),
-                format!("已选账号：{}", picked.len()),
-                format!("含商品账号：{}", filled.len()),
-                format!("商品件数：{count}"),
-            ] {
+        if filled.is_empty() {
+            let text = if picked.is_empty() {
+                "先选择购买账户，再从商品列表加入购物车"
+            } else {
+                "还没有商品，在商品列表里点「加入购物车」"
+            };
+            ui.row().w_fill().py(20).justify_center().children(|ui| {
                 ui.text(text).text_sm().muted();
-            }
-        });
-        if picked.is_empty() {
-            ui.text("先选择购买账户，再从商品列表加入购物车").muted();
+            });
             return;
         }
-        ui.column().w_fill().children(|ui| self.table(ui, cx, game, picked));
+        let filled: Vec<Seat> = filled.into_iter().cloned().collect();
+        ui.column().w_fill().children(|ui| self.table(ui, cx, game, &filled));
+        self.summary(ui, game, &filled, picked.len() - filled.len());
     }
 
-    fn table(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, game: Game, picked: &[Seat]) {
+    /// 最下面一行:几个账号、几件、各币种一共多少。
+    fn summary(&self, ui: &mut Ui<'_>, game: Game, filled: &[Seat], empty: usize) {
+        let carts = &self.carts[at(game)];
+        let goods = |seat: &Seat| carts.get(&seat.key).map_or(&[][..], Vec::as_slice);
+        let count: u32 = filled.iter().map(|seat| units(goods(seat))).sum();
+        ui.separator();
+        ui.row().w_fill().px(8).gap(12).items_center().children(|ui| {
+            let mut text = format!("{} 个账户 · {count} 件", filled.len());
+            if empty > 0 {
+                text.push_str(&format!(" · 另有 {empty} 个没加商品"));
+            }
+            ui.text(text).text_sm().muted();
+            let total = totals(filled.iter().map(|seat| (seat.currency, cost(goods(seat)))));
+            ui.row().w_fill().justify_end().children(|ui| {
+                ui.text(format_args!("合计 {total}")).font_semibold().truncate().tooltip(&total);
+            });
+        });
+    }
+
+    fn table(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, game: Game, filled: &[Seat]) {
         let carts = &mut self.carts[at(game)];
         // 账号一行,展开后每件商品一行
         let mut rows: Vec<(&Seat, Option<usize>)> = Vec::new();
-        for seat in picked {
+        for seat in filled {
             rows.push((seat, None));
             if self.expanded.contains(&seat.key) {
                 rows.extend((0..carts.get(&seat.key).map_or(0, Vec::len)).map(|one| (seat, Some(one))));
             }
         }
-        head(ui, &[("账户名", 0.0), ("余额", 84.0), ("消耗余额", 84.0), ("件数", 36.0), ("", 52.0)]);
+        line(ui).children(|ui| {
+            ui.text("账户名").text_sm().muted().w_fill();
+            for (title, width) in [("余额", MONEY), ("消耗余额", MONEY), ("件数", UNITS)] {
+                right(ui, width, |ui| drop(ui.text(title).text_sm().muted()));
+            }
+            ui.row().w(CLEAR).children(|_| {});
+        });
+        ui.separator();
+        let theme = ui.theme();
         let mut clear = None;
         let mut change = None;
         ui.list(rows.len()).row_height(ROW).h(list_height(rows.len(), 360.0)).show(|ui, at| {
             let (seat, one) = rows[at];
             let goods = carts.get(&seat.key).map_or(&[][..], Vec::as_slice);
             let Some(one) = one.and_then(|one| goods.get(one)) else {
-                line(ui).children(|ui| {
+                line(ui).rounded_md().hover(|style| style.bg(theme.muted.alpha(0.6))).children(|ui| {
                     let open = self.expanded.contains(&seat.key);
                     let name = ui.row().w_fill().gap(6).items_center().rounded_sm();
                     let (_, name) = name.children_with_response(|ui| {
-                        if !goods.is_empty() {
-                            arrow(ui, open);
-                        }
-                        ui.text(&seat.name).truncate().w_fill();
+                        arrow(ui, open);
+                        ui.text(&seat.name).font_medium().truncate().w_fill();
                     });
                     if name.clicked() {
                         if open {
@@ -203,10 +253,11 @@ impl CartPanel {
                             self.expanded.insert(seat.key.clone());
                         }
                     }
-                    ui.text(seat.balance_text()).w(84).truncate();
-                    ui.text(money::cents(cost(goods), seat.currency)).w(84).truncate();
-                    ui.text(units(goods)).w(36);
-                    ui.row().w(52).children(|ui| {
+                    right(ui, MONEY, |ui| drop(ui.text(seat.balance_text()).muted().truncate()));
+                    let total = money::cents(cost(goods), seat.currency);
+                    right(ui, MONEY, |ui| drop(ui.text(total).font_semibold().truncate()));
+                    right(ui, UNITS, |ui| drop(ui.text(units(goods))));
+                    right(ui, CLEAR, |ui| {
                         if ui.button("清空").small().ghost().disabled(goods.is_empty()).clicked() {
                             clear = Some(seat.key.clone());
                         }
@@ -217,12 +268,13 @@ impl CartPanel {
             ui.key((&seat.key, one.def_index), |ui| {
                 line(ui).pl(30).children(|ui| {
                     ui.text(&one.name).text_sm().truncate().w_fill().tooltip(&one.name);
-                    ui.text(money::cents(one.price, seat.currency)).text_sm().w(76).truncate();
+                    let price = money::cents(one.price, seat.currency);
+                    right(ui, MONEY, |ui| drop(ui.text(price).text_sm().muted().truncate()));
                     let mut quantity = one.quantity;
                     if ui.number_input(&mut quantity, 0..=MAX_QUANTITY).small().w(60).changed() {
                         change = Some((seat, one.def_index, quantity));
                     }
-                    ui.row().w(52).children(|ui| {
+                    right(ui, CLEAR, |ui| {
                         if ui.button("移除").small().ghost().clicked() {
                             change = Some((seat, one.def_index, 0));
                         }
@@ -275,7 +327,10 @@ impl CartPanel {
 
     #[cfg(test)]
     pub fn put(&mut self, game: Game, key: &str, goods: Vec<Goods>) {
-        self.expanded.insert(key.to_owned());
+        // 只展开第一个
+        if self.expanded.is_empty() {
+            self.expanded.insert(key.to_owned());
+        }
         self.carts[at(game)].insert(key.to_owned(), goods);
     }
 
@@ -321,6 +376,11 @@ mod tests {
         panel.put(Game::Cs2, "a", cart.to_vec());
         panel.settle(Game::Cs2, &[], &catalog);
         assert_eq!(panel.units(Game::Cs2), 0, "下线的账号不留");
+    }
+
+    #[test]
+    fn currencies_are_added_up_apart() {
+        assert_eq!(totals([("CNY", 300), ("USD", 100), ("CNY", 250)].into_iter()), "¥5.50 + $1.00");
     }
 
     #[test]
