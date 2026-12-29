@@ -1191,7 +1191,8 @@ mod tests {
         window.click(1000.0, 40.0);
         window.shot("inventory-picking");
         window.press(cpui::Key::Enter);
-        assert_eq!(window.app.inventory.reading(), ("demo_user01", true));
+        // 后台可能已经回话了,只看选中了谁
+        assert_eq!(window.app.inventory.reading().0, "demo_user01");
         window.shot("inventory-loading");
         // 测试里的账号没有真的登录,很快就会回来说不在线
         for _ in 0..100 {
