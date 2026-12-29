@@ -139,12 +139,9 @@ impl Updates {
                         ui.text(&found.notes);
                     });
                 }
-                ui.text(format_args!(
-                    "更新会重启软件，账号数据不动，但购物车和没保存的输入会清空。旧版留作 {}，新版打不开时可以用它。",
-                    update::old_name()
-                ))
-                .text_sm()
-                .muted();
+                ui.text("更新会重启软件，账号数据不动，但购物车和没保存的输入会清空。新版打开后会自动删掉旧版。")
+                    .text_sm()
+                    .muted();
                 if !self.error.is_empty() {
                     ui.alert(&self.error).danger();
                 }

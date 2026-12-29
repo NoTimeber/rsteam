@@ -1,4 +1,4 @@
-# 构建 Windows 的 steam-tools.exe。每次先跑测试,不通过就不构建,也不发布。
+# 构建 Windows 的 rsteam.exe。每次先跑测试,不通过就不构建,也不发布。
 #
 # - 推 v* 标签时触发:构建后把 exe 放到同名的 Release(预发布)里。标签要和 Cargo.toml 的版本一致,
 #   如 0.1.0 对应 v0.1.0。
@@ -51,8 +51,8 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: steam-tools
-          path: target/release/steam-tools.exe
+          name: rsteam
+          path: target/release/rsteam.exe
           if-no-files-found: error
           retention-days: 14
 
@@ -73,7 +73,7 @@ jobs:
 
       - uses: actions/download-artifact@v8
         with:
-          name: steam-tools
+          name: rsteam
 
       # 软件里的「更新」窗口显示 --- 上面的部分,见 crates/app/src/core/update.rs。
       # 有 .github/notes/标签名.md 就用它,没有就列出上一个标签以来的提交
@@ -83,7 +83,7 @@ jobs:
           {
             cat ".github/notes/$GITHUB_REF_NAME.md" 2> /dev/null ||
               git log --no-merges --reverse --format='- %s' "${previous:+$previous..}$GITHUB_REF_NAME"
-            printf '\n---\n\n%s\n' "Windows 桌面版,下载 steam-tools.exe 直接运行。账号数据保存在 exe 旁边的 data 和 secrets 文件夹,不要发给别人。"
+            printf '\n---\n\n%s\n' "Windows 桌面版,下载 rsteam.exe 直接运行。账号数据保存在 exe 旁边的 data 和 secrets 文件夹,不要发给别人。"
           } > notes.md
           cat notes.md
 
@@ -95,4 +95,4 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
               --title "Rsteam $GITHUB_REF_NAME" \
               --notes-file notes.md
-          gh release upload "$GITHUB_REF_NAME" steam-tools.exe --clobber
+          gh release upload "$GITHUB_REF_NAME" rsteam.exe --clobber

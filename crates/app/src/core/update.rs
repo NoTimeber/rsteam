@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Core, Event, pool};
 
-const EXE: &str = "steam-tools.exe";
+const EXE: &str = "rsteam.exe";
 const OLD: &str = "-旧版";
 /// 比这还大的一定不对
 const SIZE_MAX: u64 = 200 * 1024 * 1024;
@@ -23,6 +23,11 @@ const NOTES_MAX: usize = 4000;
 /// 自动写的更新内容和固定的说明之间用这个隔开,见 .github/workflows/exe.yml
 const NOTES_END: &str = "---";
 const PROGRESS_GAP: Duration = Duration::from_millis(200);
+/// 新版的窗口出来多久还没崩,就算打得开
+const SETTLED: Duration = Duration::from_secs(3);
+/// 旧版可能还没完全退出,或者正被杀毒软件扫,删不掉就隔一会再试
+const TIDY_GAP: Duration = Duration::from_secs(1);
+const TIDY_TRIES: u32 = 30;
 const PROXY_KEY: &str = "desktop.update.proxy";
 
 /// 去哪里找新版本。
@@ -139,6 +144,20 @@ impl Core {
         self.spawn(async move {
             let result = check(&Source::github(), proxy.as_ref(), Version::current()).await;
             shared.send(Event::Update(UpdateEvent::Checked(result)));
+        });
+    }
+
+    /// 窗口出来了就调用:新版打得开,更新时换下来的旧版就不留了。这次删不掉,下次打开再删。
+    pub fn tidy_update(&mut self) {
+        let Ok(running) = std::env::current_exe() else { return };
+        self.spawn(async move {
+            tokio::time::sleep(SETTLED).await;
+            for _ in 0..TIDY_TRIES {
+                if tidy(&running) {
+                    return;
+                }
+                tokio::time::sleep(TIDY_GAP).await;
+            }
         });
     }
 
@@ -266,17 +285,17 @@ fn downloaded(exe: &Path) -> PathBuf {
     names(exe).0.with_extension("exe.download")
 }
 
-/// 平时用的 exe、留着的旧版。正在运行的就是旧版时也一样。
+/// 平时用的 exe、更新时临时留着的旧版。正在运行的就是旧版时也一样。
 fn names(running: &Path) -> (PathBuf, PathBuf) {
     let stem = running.file_stem().unwrap_or_default().to_string_lossy();
     let stem = stem.strip_suffix(OLD).unwrap_or(&stem);
     (running.with_file_name(format!("{stem}.exe")), running.with_file_name(format!("{stem}{OLD}.exe")))
 }
 
-/// 旧版留下来叫什么。
-pub fn old_name() -> String {
-    let (_, old) = names(&std::env::current_exe().unwrap_or_default());
-    old.file_name().unwrap_or_default().to_string_lossy().into_owned()
+/// 删掉更新时换下来的旧版;不用再试了就是 true。正在运行的就是旧版时不动,那是新版打不开换回来的。
+fn tidy(running: &Path) -> bool {
+    let (_, old) = names(running);
+    running == old || !old.exists() || fs::remove_file(&old).is_ok()
 }
 
 #[derive(Debug)]
@@ -285,7 +304,7 @@ struct Placed {
     old: PathBuf,
 }
 
-/// 把下载好的换上去,原来的改名留着。正在运行的 exe 不能覆盖,但可以改名。换不了就保持原样。
+/// 把下载好的换上去,原来的先改名留着,新版打得开之后由 [`tidy`] 删掉。正在运行的 exe 不能覆盖,但可以改名。换不了就保持原样。
 fn place(running: &Path) -> Result<Placed, String> {
     let (exe, old) = names(running);
     let new = downloaded(running);
@@ -385,7 +404,7 @@ mod tests {
             ("digest", Value::Null),
             ("digest", json!("sha256:12")),
             ("size", json!(SIZE_MAX + 1)),
-            ("browser_download_url", json!("https://example.com/steam-tools.exe")),
+            ("browser_download_url", json!("https://example.com/rsteam.exe")),
         ] {
             let mut bad = release("v0.3.0", "");
             bad["assets"][0][field] = value;
@@ -479,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn the_old_exe_is_kept_and_nothing_else_is_touched() {
+    fn the_old_exe_goes_once_the_new_one_works() {
         let folder = folder("place");
         let file = |name: &str| folder.join(name);
         let read = |name: &str| fs::read_to_string(file(name)).unwrap();
@@ -492,22 +511,27 @@ mod tests {
 
         fs::write(downloaded(&file(EXE)), "2").unwrap();
         assert_eq!(place(&file(EXE)).unwrap().exe, file(EXE));
-        assert_eq!((read(EXE), read("steam-tools-旧版.exe")), ("2".into(), "1".into()));
+        assert_eq!((read(EXE), read("rsteam-旧版.exe")), ("2".into(), "1".into()));
 
-        // 再更新一次,只留最近的旧版
+        // 上次的旧版没删掉也能再更新
         fs::write(downloaded(&file(EXE)), "3").unwrap();
         place(&file(EXE)).unwrap();
-        assert_eq!((read(EXE), read("steam-tools-旧版.exe")), ("3".into(), "2".into()));
+        assert_eq!((read(EXE), read("rsteam-旧版.exe")), ("3".into(), "2".into()));
 
         // 3 打不开,用户开着旧版 2 更新到 4
-        let old = file("steam-tools-旧版.exe");
+        let old = file("rsteam-旧版.exe");
         fs::write(downloaded(&old), "4").unwrap();
         assert_eq!(place(&old).unwrap().exe, file(EXE));
-        assert_eq!((read(EXE), read("steam-tools-旧版.exe")), ("4".into(), "2".into()));
+        assert_eq!((read(EXE), read("rsteam-旧版.exe")), ("4".into(), "2".into()));
+
+        // 开着旧版时不删,打开新版才删
+        assert!(tidy(&old) && old.exists());
+        assert!(tidy(&file(EXE)));
+        assert!(tidy(&file(EXE)), "没有旧版");
 
         let mut left: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         left.sort();
-        assert_eq!(left, ["data", "steam-tools-旧版.exe", "steam-tools.exe"]);
+        assert_eq!(left, ["data", "rsteam.exe"]);
         assert_eq!(read("data/steam-tools.db"), "数据");
         fs::remove_dir_all(&folder).unwrap();
     }

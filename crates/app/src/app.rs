@@ -54,6 +54,8 @@ pub struct ToolApp {
     buygame: BuyGamePage,
     wallet: WalletPage,
     updates: Updates,
+    /// 窗口出来过了
+    shown: bool,
     closing: Closing,
     probing: bool,
     /// 数据打不开的原因;有的话账号和代理都不能用
@@ -95,6 +97,7 @@ impl ToolApp {
             buygame: BuyGamePage::default(),
             wallet: WalletPage::default(),
             updates: Updates::default(),
+            shown: false,
             closing: Closing::default(),
             probing: false,
             broken,
@@ -435,6 +438,10 @@ impl App for ToolApp {
         self.core.set_waker(|| ui.waker());
         for event in self.core.drain() {
             self.handle(event);
+        }
+        // 数据打不开时先留着旧版,可能要换回去
+        if !std::mem::replace(&mut self.shown, true) && self.broken.is_none() {
+            self.core.tidy_update();
         }
         // 先画运行日志的按钮,打开的弹窗才能盖住它
         self.log.show(ui);
