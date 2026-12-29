@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Core, Event, pool};
 
+/// Release 里的附件名。已经发出去的版本只认这个名字,改了它们就更新不了
 const EXE: &str = "rsteam.exe";
 const OLD: &str = "-旧版";
 /// 比这还大的一定不对

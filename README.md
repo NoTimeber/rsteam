@@ -2,6 +2,14 @@
 
 用 Rust 和 [CPUI](https://github.com/DEEIX-AI/cpui) 重写的 Steam 工具台,Windows 本地运行的单个 exe,不带 Node 和浏览器内核。功能从网页版 `steam-tools` 逐步迁移。
 
+## 下载
+
+到 [Releases](https://github.com/NoTimeber/rsteam/releases) 下载最新的 `rsteam.exe`,放进一个单独的文件夹再打开。账号数据存在它旁边的 `data`、`secrets` 和 `avatars` 文件夹,不要发给别人。以后有新版本,在软件里点「更新」就行。
+
+从 v0.3.0 或更早的版本升级要手动下载这一次:把 `rsteam.exe` 放进原来的文件夹,删掉 `steam-tools.exe`。
+
+## 开发
+
 | 目录 | 内容 |
 |---|---|
 | `crates/app` | 界面和程序入口 |
