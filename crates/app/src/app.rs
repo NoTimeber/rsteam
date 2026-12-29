@@ -1595,10 +1595,12 @@ mod tests {
             assert!(!seen.contains(&pixels), "{look}");
             seen.push(pixels);
         }
-        let mut window = with_purchase(light, (1300.0, 820.0));
-        window.app.purchase.put_major_sample("demo_user01");
-        window.open("major");
-        window.shot("purchase-major");
+        for (size, look) in [((1300.0, 820.0), ""), ((900.0, 700.0), "-narrow")] {
+            let mut window = with_purchase(light, size);
+            window.app.purchase.put_major_sample("demo_user01");
+            window.open("major");
+            window.shot(&format!("purchase-major{look}"));
+        }
     }
 
     /// 再登录 40 个账号,名字和余额都是编的。
@@ -1688,8 +1690,9 @@ mod tests {
     const SUBMIT: (f32, f32) = (1226.0, 116.0);
     const CONFIRM: (f32, f32) = (798.0, 463.0);
     const PRICES: (f32, f32) = (662.0, 279.0);
-    const REDEEM: (f32, f32) = (1204.0, 347.0);
-    const REDEEM_CONFIRM: (f32, f32) = (840.0, 518.0);
+    const ADD_STICKER: (f32, f32) = (687.0, 198.0);
+    const REDEEM: (f32, f32) = (1238.0, 78.0);
+    const REDEEM_CONFIRM: (f32, f32) = (798.0, 578.0);
 
     /// 花钱的都要先确认;确认前没有任务。测试里的账号没有真的登录,任务会说不在线。
     #[test]
@@ -1718,7 +1721,7 @@ mod tests {
         let mut window = with_purchase(light, size);
         window.app.purchase.put_major_sample("demo_user01");
         window.open("major");
-        window.click(847.0, 127.0);
+        window.click(898.0, 243.0);
         assert!(window.app.purchase.activating());
         window.shot("purchase-activate");
         window.press(cpui::Key::Escape);
@@ -1728,27 +1731,39 @@ mod tests {
         window.shot("purchase-prices");
     }
 
-    /// 换贴纸要先选好账号和确认,换没换成都有记录。测试里的账号没有真的登录,换的结果是不在线。
+    /// 贴纸先进购物车,确认了才换;没换成的留在购物车里。测试里的账号没有真的登录,换的结果是不在线。
     #[test]
-    fn redeeming_a_sticker_asks_first() {
-        let mut window = with_purchase(theme::themes().0, (1300.0, 820.0));
-        window.app.purchase.put_major_sample("demo_user01");
+    fn stickers_are_redeemed_from_a_cart() {
+        let mut app = sample();
+        app.page = Page::Purchase;
+        let names = crowd(&mut app);
+        for name in &names {
+            app.handle(Event::Gc(name.clone(), Gc::On(Game::Cs2)));
+        }
+        app.purchase.put_major_sample(&names[0]);
+        app.purchase.put_major_cart(&names[..4]);
+        let mut window = Window::sized(app, theme::themes().0, (1300.0, 820.0));
         window.open("major");
+        window.shot("major-cart");
+        assert_eq!(window.app.purchase.major_units(), 16);
+        window.click(ADD_STICKER.0, ADD_STICKER.1);
+        assert_eq!(window.app.purchase.major_units(), 20, "每个选中的账号加一张");
+
         window.click(REDEEM.0, REDEEM.1);
-        let (key, sticker) = window.app.purchase.redeeming().unwrap();
-        assert!(key == "demo_user01" && sticker > 0, "只有一个账号能换时替用户选好");
-        window.shot("purchase-redeem");
+        assert_eq!(window.app.purchase.redeeming(), Some(3), "代币不够的不换");
+        window.shot("major-confirm");
         window.press(cpui::Key::Escape);
-        assert!(window.app.purchase.redeeming().is_none());
-        assert_eq!(window.app.purchase.major_state(), (0, 0, ""), "取消了就不换");
+        assert!(window.app.purchase.swaps().is_none(), "取消了就不换");
 
         window.click(REDEEM.0, REDEEM.1);
         window.click(REDEEM_CONFIRM.0, REDEEM_CONFIRM.1);
-        assert!(window.app.purchase.redeeming().is_none());
-        window.wait(|app| app.purchase.major_state().2.contains("不在线"));
-        assert_eq!(window.app.purchase.major_state().1, 0, "没发出去的不用核实");
+        window.wait(|app| app.purchase.swaps().is_some_and(|task| !task.running));
+        window.shot("major-results");
+        let task = window.app.purchase.swaps().unwrap();
+        assert!(task.accounts.len() == 3 && task.accounts.iter().all(|one| one.error.contains("不在线")));
+        assert_eq!((window.app.purchase.major_units(), window.app.purchase.unsure_swaps()), (20, 0));
         let records = window.app.purchase.show_redemptions();
-        assert_eq!((records.len(), records[0].outcome), (1, store::Outcome::Failed));
+        assert!(records.len() == 6 && records.iter().all(|one| one.outcome == store::Outcome::Failed));
     }
 
     #[test]
@@ -1796,7 +1811,7 @@ mod tests {
         window.app.core.store().save_unsure_payment(store::Paying::Tokens, held).unwrap();
         let ToolApp { core, data, statuses, gcs, go, log, purchase, .. } = &mut window.app;
         purchase.restore(&mut Cx { core, data, statuses, gcs, go, log });
-        assert_eq!((window.app.purchase.major_state().1, window.app.purchase.unsure_count()), (1, 0));
+        assert_eq!((window.app.purchase.unsure_swaps(), window.app.purchase.unsure_count()), (1, 0));
         window.open("major");
         window.shot("purchase-redeem-unsure");
     }

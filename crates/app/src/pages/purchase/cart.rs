@@ -58,7 +58,7 @@ fn totals(costs: impl Iterator<Item = (&'static str, i64)>) -> String {
 }
 
 /// 靠右的一格。
-fn right(ui: &mut Ui<'_>, width: f32, content: impl FnOnce(&mut Ui<'_>)) {
+pub(super) fn right(ui: &mut Ui<'_>, width: f32, content: impl FnOnce(&mut Ui<'_>)) {
     ui.row().w(width).justify_end().children(content);
 }
 

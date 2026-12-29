@@ -16,7 +16,7 @@ pub struct TaskList {
     expanded: Vec<u64>,
 }
 
-fn badge(ui: &mut Ui<'_>, stage: Stage) {
+pub(super) fn badge(ui: &mut Ui<'_>, stage: Stage) {
     let badge = ui.badge(stage.label());
     match stage {
         Stage::Queued => badge,

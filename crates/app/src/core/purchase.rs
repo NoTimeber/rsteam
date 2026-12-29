@@ -1,6 +1,8 @@
 //! 内购任务:在 CS2、TF2 的游戏内商店用钱包余额下单,和 Major 代币。
 //! 花钱、激活代币、换贴纸只由界面上点了确认才开始,出错不自动重试。
 
+mod stickers;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,22 +15,24 @@ use serde::{Deserialize, Serialize};
 use steam::gc::Game;
 use steam::session::Wire;
 use steam::shop::items::{self, Item};
-use steam::shop::major::{self, Redeemed, Redemption, StickerPrice, Tokens};
+use steam::shop::major::{self, Tokens};
 use steam::shop::{self, Bought, BuyError, MAX_UNITS_PER_ORDER, OrderLine, StoreData, Wallet};
-use store::{Outcome, Paying, RedemptionRecord, UnsurePayment, account_key};
-use tokio::sync::oneshot;
+use store::{Paying, UnsurePayment, account_key};
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::{sleep, timeout};
 
 use super::online::{Lease, Order};
 use super::{Core, Event, Shared, home, online};
 use crate::log::Level;
 use crate::money;
+pub use stickers::{Prices, StickerCart, SwapTask, cost as sticker_cost};
 
 /// 单个商品最多几件;真正的限制是余额,这里只防填错
 pub const MAX_QUANTITY: u32 = 9999;
 const GC_TIMEOUT: Duration = Duration::from_secs(20);
 /// 上一笔成交后,最多等多久让推来的余额存进数据库
 const BALANCE_TIMEOUT: Duration = Duration::from_secs(30);
+const READING: usize = 8;
 const RATES_TTL: i64 = 6 * 3600;
 
 /// 一个游戏的商品目录。
@@ -172,10 +176,14 @@ pub enum PurchaseEvent {
     TokensRead(String, Answer<()>),
     /// 激活完了:多少枚;false 是没等到 GC 确认
     Activated(String, u32, Answer<bool>),
-    /// 换贴纸完了
-    Redeemed(String, Redemption, Answer<Redeemed>),
-    /// 查价格的账号、价格和没查全的说明
-    Stickers(String, Answer<(Vec<StickerPrice>, String)>),
+    /// 换贴纸的进度
+    Swaps(SwapTask),
+    /// 这个账号的这种贴纸发出去兑换了;没发出去的不送
+    Sent(String, u32),
+    /// 查到了新的贴纸价格
+    Prices(Prices),
+    /// 用这个账号查价格完了:多少种,和没查全的说明
+    PricesRead(String, Answer<(usize, String)>),
 }
 
 /// 各个内购操作共用的状态。
@@ -187,6 +195,8 @@ pub struct State {
     major: Mutex<HashSet<String>>,
     tokens: Mutex<HashMap<String, Tokens>>,
     next: AtomicU64,
+    /// 一起读余额时,最多几个账号同时连 GC
+    reading: Semaphore,
 }
 
 impl Default for State {
@@ -197,6 +207,7 @@ impl Default for State {
             major: Mutex::default(),
             tokens: Mutex::default(),
             next: AtomicU64::new(1),
+            reading: Semaphore::new(READING),
         }
     }
 }
@@ -371,6 +382,7 @@ impl Core {
         self.spawn(async move {
             let key = account_key(&name);
             let work = async {
+                let _permit = shared.purchase.reading.acquire().await;
                 let _turn = MajorTurn::take(&shared.purchase, &key)?;
                 let _wire = shared.enter(&name, Game::Cs2).await?;
                 let known = lock(&shared.purchase.tokens).get(&key).is_some_and(|tokens| tokens.balance.is_some());
@@ -398,58 +410,6 @@ impl Core {
             shared.send(Event::Purchase(PurchaseEvent::Activated(key, amount, result)));
         });
     }
-
-    /// 发出去了、还没核实的兑换;正在换的不算。
-    pub fn unsure_redemptions(&self) -> Answer<Vec<UnsurePayment>> {
-        let working = lock(&self.shared.purchase.major).clone();
-        let mut held = self.store().unsure_payments(Paying::Tokens).map_err(|error| error.to_string())?;
-        held.retain(|one| !working.contains(&account_key(&one.name)));
-        Ok(held)
-    }
-
-    pub fn forget_redemption(&self, id: &str) -> Answer<()> {
-        self.store().remove_unsure_payment(Paying::Tokens, id).map_err(|error| error.to_string())?;
-        self.store().check_redemption(id).map_err(|error| error.to_string())
-    }
-
-    /// 换贴纸的记录,新的在前;正在换的不算。
-    pub fn redemptions(&self) -> Answer<Vec<RedemptionRecord>> {
-        let working = lock(&self.shared.purchase.major).clone();
-        let mut records = self.store().redemptions().map_err(|error| error.to_string())?;
-        records.retain(|one| one.outcome != Outcome::Unsure || !working.contains(&account_key(&one.name)));
-        Ok(records)
-    }
-
-    /// 用代币换贴纸。不能撤销。
-    pub fn redeem_sticker(&mut self, name: String, order: Redemption) {
-        let shared = Arc::clone(&self.shared);
-        self.spawn_work("换贴纸", async move {
-            let key = account_key(&name);
-            let record = new_record(&name, &order);
-            let work = async {
-                let _turn = MajorTurn::take(&shared.purchase, &key)?;
-                let (wire, _lease) = shared.enter(&name, Game::Cs2).await?;
-                shared.redeem_stickers(&(wire, &*shared, key.as_str()), &record, &order).await
-            };
-            let result = work.await;
-            shared.settle_record(record, &order, &result);
-            shared.send(Event::Purchase(PurchaseEvent::Redeemed(key, order, result)));
-        });
-    }
-
-    pub fn load_sticker_prices(&mut self, name: String) {
-        let shared = Arc::clone(&self.shared);
-        self.spawn(async move {
-            let key = account_key(&name);
-            let work = async {
-                let _turn = MajorTurn::take(&shared.purchase, &key)?;
-                let (wire, _lease) = shared.enter(&name, Game::Cs2).await?;
-                major::sticker_prices(&wire).await
-            };
-            let result = work.await;
-            shared.send(Event::Purchase(PurchaseEvent::Stickers(key, result)));
-        });
-    }
 }
 
 impl Shared {
@@ -473,123 +433,6 @@ impl Shared {
             Err(_) => Err(format!("{} GC 没连上（超时），过会再试", game.label())),
         }
     }
-}
-
-/// 已经进了 CS2、能换贴纸的账号。
-trait Booth: Sync {
-    fn check_price(&self, order: &Redemption) -> impl Future<Output = Answer<()>> + Send;
-    fn tokens(&self) -> Tokens;
-    fn redeem(&self, tokens: Tokens, order: &Redemption) -> impl Future<Output = Answer<Redeemed>> + Send;
-}
-
-impl Booth for (Wire, &Shared, &str) {
-    async fn check_price(&self, order: &Redemption) -> Answer<()> {
-        major::check_price(&self.0, order).await
-    }
-
-    fn tokens(&self) -> Tokens {
-        lock(&self.1.purchase.tokens).get(self.2).cloned().unwrap_or_default()
-    }
-
-    async fn redeem(&self, tokens: Tokens, order: &Redemption) -> Answer<Redeemed> {
-        major::redeem(&self.0, tokens, order).await
-    }
-}
-
-impl Shared {
-    /// 核对价格、先记下再换。返回错误时没有发出去;说不清的留在待核实里。
-    async fn redeem_stickers(
-        &self,
-        booth: &impl Booth,
-        record: &RedemptionRecord,
-        order: &Redemption,
-    ) -> Answer<Redeemed> {
-        booth.check_price(order).await?;
-        let tokens = booth.tokens();
-        let RedemptionRecord { id, name, .. } = record;
-        let held = self.store().unsure_payments(Paying::Tokens);
-        let held = held.map_err(|error| format!("读不出有没有待核实的兑换：{error}"))?;
-        let key = account_key(name);
-        if held.iter().any(|one| account_key(&one.name) == key) {
-            return Err("上次兑换还没核实，先核实再换".to_owned());
-        }
-
-        let what = format!("换 {} 张「{}」，花 {} 枚", order.quantity, order.name, order.cost());
-        let unsure = |reason: &str| UnsurePayment {
-            name: name.clone(),
-            transaction: id.clone(),
-            reason: format!("{what}，{reason}"),
-            before: tokens.balance.map(i64::from),
-            ..UnsurePayment::default()
-        };
-        let saved = self.store().save_unsure_payment(Paying::Tokens, unsure("兑换时软件关了"));
-        saved.map_err(|error| format!("存不下兑换记录，没有兑换：{error}"))?;
-        self.save_record(record.clone());
-        let result = booth.redeem(tokens.clone(), order).await;
-        let settled = match &result {
-            Ok(done) if !done.confirmed => {
-                self.store().save_unsure_payment(Paying::Tokens, unsure(&unclear(done, order)))
-            }
-            _ => self.store().remove_unsure_payment(Paying::Tokens, id),
-        };
-        if let Err(error) = settled {
-            self.log(Level::Warn, format!("{name}：待核实的兑换记录没改成：{error}"));
-        }
-        result
-    }
-
-    /// 把结果写进兑换记录。
-    fn settle_record(&self, record: RedemptionRecord, order: &Redemption, result: &Answer<Redeemed>) {
-        let (outcome, note) = match result {
-            Ok(done) if done.confirmed => {
-                (Outcome::Done, done.balance.map(|left| format!("换完剩 {left} 枚")).unwrap_or_default())
-            }
-            Ok(done) => (Outcome::Unsure, unclear(done, order)),
-            Err(error) => (Outcome::Failed, error.clone()),
-        };
-        self.save_record(RedemptionRecord { outcome, note, ..record });
-    }
-
-    fn save_record(&self, record: RedemptionRecord) {
-        let name = record.name.clone();
-        let saved = self.store().save_redemption(record);
-        if let Err(error) = saved {
-            self.log(Level::Warn, format!("{name}：兑换记录没存上：{error}"));
-        }
-    }
-}
-
-/// 还没有结果的兑换记录。
-fn new_record(name: &str, order: &Redemption) -> RedemptionRecord {
-    let now = Utc::now();
-    RedemptionRecord {
-        id: format!("major-{}", now.timestamp_micros()),
-        at: now.timestamp(),
-        name: name.to_owned(),
-        sticker: order.sticker,
-        sticker_name: order.name.clone(),
-        quantity: order.quantity,
-        cost: order.cost(),
-        outcome: Outcome::Unsure,
-        note: "兑换时软件关了".to_owned(),
-    }
-}
-
-/// 没确认的兑换看到了什么。
-fn unclear(done: &Redeemed, order: &Redemption) -> String {
-    let mut seen = Vec::new();
-    if !done.error.is_empty() {
-        seen.push(format!("发送时出错：{}", done.error));
-    }
-    if let Some(balance) = done.balance {
-        seen.push(format!("等完时余额 {balance} 枚"));
-    }
-    seen.push(format!("收到 {}/{} 张", done.arrived, order.quantity));
-    if !done.others.is_empty() {
-        let ids: Vec<String> = done.others.iter().map(u32::to_string).collect();
-        seen.push(format!("还收到别的贴纸（编号 {}）", ids.join("、")));
-    }
-    format!("没等到完整结果（{}）", seen.join("，"))
 }
 
 /// 钱包和国家,下单要用。
@@ -1173,84 +1016,6 @@ mod tests {
         core.forget_order("1").unwrap();
         assert!(core.unsure_orders().unwrap().is_empty());
         core.submit_purchase(Game::Cs2, carts()).unwrap();
-    }
-
-    /// 假的兑换:价格核对和结果事先排好。
-    struct FakeBooth<'a> {
-        shared: &'a Shared,
-        price: Answer<()>,
-        result: Answer<Redeemed>,
-        sent: Mutex<u32>,
-    }
-
-    impl Booth for FakeBooth<'_> {
-        async fn check_price(&self, _order: &Redemption) -> Answer<()> {
-            self.price.clone()
-        }
-
-        fn tokens(&self) -> Tokens {
-            Tokens { balance: Some(50), ..Tokens::default() }
-        }
-
-        async fn redeem(&self, _tokens: Tokens, _order: &Redemption) -> Answer<Redeemed> {
-            let held = self.shared.store().unsure_payments(Paying::Tokens).unwrap();
-            assert!(held.last().unwrap().reason.ends_with("兑换时软件关了"), "发出去之前就要记下");
-            let known = self.shared.store().redemptions().unwrap();
-            assert_eq!(known[0].id, held.last().unwrap().transaction, "两边是同一个编号");
-            *lock(&self.sent) += 1;
-            self.result.clone()
-        }
-    }
-
-    #[tokio::test]
-    async fn redeeming_is_recorded_and_stops_when_unsure() {
-        let core = Core::new(store::Store::in_memory().unwrap());
-        let shared = &*core.shared;
-        let booth = |price: Answer<()>, result| FakeBooth { shared, price, result, sent: Mutex::new(0) };
-        let sent = |booth: &FakeBooth<'_>| *lock(&booth.sent);
-        let done = |confirmed| Ok(Redeemed { confirmed, balance: Some(50), ..Redeemed::default() });
-        // 和 redeem_sticker 一样:换完写下结果
-        let redeem = async |booth: &FakeBooth<'_>, name: &str, quantity| {
-            let order = Redemption { sticker: 1, name: "甲".into(), quantity, price: 5 };
-            let record = new_record(name, &order);
-            let result = shared.redeem_stickers(booth, &record, &order).await;
-            shared.settle_record(record, &order, &result);
-            result
-        };
-        let newest = || {
-            let one = core.redemptions().unwrap().remove(0);
-            (one.name, one.quantity, one.cost, one.outcome, one.note)
-        };
-
-        let dearer = booth(Err("价格变了".into()), done(true));
-        assert!(redeem(&dearer, "a", 1).await.is_err() && sent(&dearer) == 0);
-        assert_eq!(newest(), ("a".into(), 1, 5, Outcome::Failed, "价格变了".into()));
-        let refused = booth(Ok(()), Err("代币不够".into()));
-        assert!(redeem(&refused, "a", 1).await.is_err());
-        assert_eq!(newest(), ("a".into(), 1, 5, Outcome::Failed, "代币不够".into()));
-        assert!(core.unsure_redemptions().unwrap().is_empty(), "没发出去的不用核实");
-
-        let good = booth(Ok(()), done(true));
-        assert!(redeem(&good, "a", 3).await.unwrap().confirmed);
-        assert_eq!(newest(), ("a".into(), 3, 15, Outcome::Done, "换完剩 50 枚".into()));
-
-        let unclear = booth(Ok(()), done(false));
-        assert!(!redeem(&unclear, "a", 1).await.unwrap().confirmed);
-        let seen = "没等到完整结果（等完时余额 50 枚，收到 0/1 张）";
-        let held = core.unsure_redemptions().unwrap();
-        assert_eq!((held.len(), held[0].name.as_str(), held[0].before), (1, "a", Some(50)));
-        assert_eq!(held[0].reason, format!("换 1 张「甲」，花 5 枚，{seen}"));
-        assert_eq!(newest(), ("a".into(), 1, 5, Outcome::Unsure, seen.into()));
-
-        // 一个账号待核实只拦自己
-        assert!(redeem(&good, "A", 1).await.is_err());
-        redeem(&good, "b", 1).await.unwrap();
-        assert_eq!(sent(&good), 2);
-        core.forget_redemption(&held[0].transaction).unwrap();
-        let records = core.redemptions().unwrap();
-        let checked = records.iter().find(|one| one.id == held[0].transaction).unwrap();
-        assert_eq!((records.len(), checked.outcome), (6, Outcome::Checked));
-        redeem(&good, "a", 1).await.unwrap();
     }
 
     #[test]

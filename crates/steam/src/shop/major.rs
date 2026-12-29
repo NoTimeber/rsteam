@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use futures_util::stream::BoxStream;
+use serde::{Deserialize, Serialize};
 use steam_vent_proto::csgo::base_gcmessages::{CMsgUseItem, CSOEconItem};
 use steam_vent_proto::csgo::cstrike15_gcmessages::CSOAccountSeasonalOperation;
 use steam_vent_proto::csgo::gcsdk_gcmessages::{CMsgClientWelcome, CMsgSOMultipleObjects, CMsgSOSingleObject};
@@ -169,7 +170,7 @@ async fn watch(
     true
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickerPrice {
     pub id: u32,
     pub name: String,
@@ -218,7 +219,7 @@ pub async fn sticker_prices(line: &impl Line) -> Result<(Vec<StickerPrice>, Stri
     let mut stickers: Vec<(usize, StickerPrice)> = found
         .into_iter()
         .map(|(id, (price, regular))| {
-            let (at, name) = names.remove(&id).unwrap_or_else(|| (usize::MAX, format!("印花 {id}")));
+            let (at, name) = names.remove(&id).unwrap_or_else(|| (usize::MAX, "不认得的印花".to_owned()));
             (at, StickerPrice { id, name, price, regular })
         })
         .collect();
@@ -239,17 +240,6 @@ pub struct Redemption {
 impl Redemption {
     pub fn cost(&self) -> u32 {
         self.price.saturating_mul(self.quantity)
-    }
-}
-
-/// 重新查一次价,和用户看到的不一样就不能换。
-pub async fn check_price(line: &impl Line, order: &Redemption) -> Result<(), String> {
-    let (prices, _) = sticker_prices(line).await?;
-    let now = prices.iter().find(|one| one.id == order.sticker).map(|one| one.price);
-    match now {
-        Some(price) if price == order.price => Ok(()),
-        Some(price) => Err(format!("价格变了（{} → {price} 枚），没有兑换；请重新查价格", order.price)),
-        None => Err("这次没查到这张贴纸的价格，没有兑换".to_owned()),
     }
 }
 
@@ -512,22 +502,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_price_must_match_exactly() {
-        for (price, text) in [(20, ""), (19, "20 → 19"), (21, "20 → 21"), (0, "没查到")] {
-            let fake = Fake::new(move |fake, kind, body| {
-                let id = ShopSubscribe::parse(body).unwrap().defidx;
-                let rows = [(9405, 7, 0, 7), (12188, price, 0, price)];
-                fake.push(730, kind, container(id, &price_sheet(&rows)));
-            });
-            let checked = check_price(&fake, &wanted(1)).await;
-            match checked {
-                Ok(()) => assert!(text.is_empty()),
-                Err(error) => assert!(!text.is_empty() && error.contains(text), "{error}"),
-            }
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn sticker_prices_come_from_both_containers() {
         let fake = Fake::new(|fake, kind, body| {
             let id = ShopSubscribe::parse(body).unwrap().defidx;
@@ -541,7 +515,7 @@ mod tests {
         let (stickers, problems) = sticker_prices(&fake).await.unwrap();
         let rows: Vec<(u32, u32, u32)> = stickers.iter().map(|one| (one.id, one.price, one.regular)).collect();
         assert_eq!(rows, [(9405, 20, 20), (4_000_000, 40, 100), (12188, 90, 90)]);
-        assert_eq!((stickers[1].name.as_str(), problems.as_str()), ("印花 4000000", ""));
+        assert_eq!((stickers[1].name.as_str(), problems.as_str()), ("不认得的印花", ""));
 
         let half = Fake::new(|fake, kind, body| {
             if ShopSubscribe::parse(body).unwrap().defidx == 5425 {

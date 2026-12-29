@@ -315,7 +315,7 @@ impl PurchasePage {
         {
             self.tasks.put(task);
         }
-        self.major.show(ui, cx, &seats);
+        self.major.show(ui, cx, &seats, &mut self.selected);
     }
 
     fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, seats: &[Seat], picked: &[Seat]) {
