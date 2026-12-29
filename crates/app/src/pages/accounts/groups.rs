@@ -1,5 +1,6 @@
 //! 账户分组:列表,和单个分组的编辑页(改名、关联代理组、添加和移出账户)。
 
+use crate::pages::hug;
 use std::collections::BTreeSet;
 
 use cpui::{Container, CursorIcon, IconName, Side, Style, TableColumn, Ui};
@@ -265,17 +266,19 @@ impl Groups {
             TableColumn::new("SteamID").w(180),
             TableColumn::new("").w(32),
         ];
-        ui.table(&columns, rows.len()).row_height(38).h_fill().selected(&mut None).show(|line, index| {
-            let row = rows[index];
-            line.cell(|ui| tick(ui, &mut self.picked, &row.key, ""));
-            line.text(&row.name).font_medium();
-            line.cell(|ui| status_badge(ui, cx.status(&row.key)));
-            line.text(dash(&row.steam_id)).mono();
-            line.cell(|ui| {
-                if icon_button(ui, IconName::Close, "移出这个分组", true) {
-                    *act = Some(Act::Group(vec![row.name.clone()], String::new()));
-                }
-            });
+        hug(ui, rows.len(), 38.0, |ui| {
+            ui.table(&columns, rows.len()).row_height(38).h_fill().selected(&mut None).show(|line, index| {
+                let row = rows[index];
+                line.cell(|ui| tick(ui, &mut self.picked, &row.key, ""));
+                line.text(&row.name).font_medium();
+                line.cell(|ui| status_badge(ui, cx.status(&row.key)));
+                line.text(dash(&row.steam_id)).mono();
+                line.cell(|ui| {
+                    if icon_button(ui, IconName::Close, "移出这个分组", true) {
+                        *act = Some(Act::Group(vec![row.name.clone()], String::new()));
+                    }
+                });
+            })
         });
         footer(ui, "");
     }

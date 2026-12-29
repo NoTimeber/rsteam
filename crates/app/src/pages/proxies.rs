@@ -1,9 +1,10 @@
 //! 代理管理:代理池、代理组、检测。
 
+use crate::pages::{hug, strip};
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::{Local, TimeZone};
-use cpui::{Align, Color, IconName, Style, TableColumn, Ui};
+use cpui::{Align, Color, IconName, TableColumn, Ui};
 use store::proxies::{Candidates, CheckStatus, Config, Kind, Protocol, Proxy, ProxyGroup};
 
 use super::{Cx, footer, icon_button, tick, to_ids, to_rows};
@@ -266,16 +267,14 @@ impl ProxiesPage {
             TableColumn::new("检测").w(68),
             TableColumn::new("出口").w(136),
             TableColumn::new("账号").w(40).align(Align::End),
+            TableColumn::new("").w(4),
             TableColumn::new("启用").w(44),
             TableColumn::new("操作").w(80).align(Align::End),
         ];
         if !wide {
             columns.remove(3);
         }
-        // 有几行就多高,放不下才滚动;3 是边框和表头下面的线
-        let height = (rows.len() + 1) as f32 * ROW + 3.0;
-        let frame = ui.container(Style::column().w_fill().h_fill().max_h(height));
-        let changed = frame.children(|ui| {
+        let changed = hug(ui, rows.len(), ROW, |ui| {
             let table = ui.table(&columns, rows.len()).row_height(ROW).h_fill().selection(&mut selected);
             let table = table.show(|line, index| {
                 let proxy = rows[index];
@@ -338,6 +337,7 @@ impl ProxiesPage {
                     };
                 }
                 line.text(slots.values().filter(|slot| slot.proxy_id == proxy.id).count());
+                line.text("");
                 line.cell(|ui| {
                     let mut on = proxy.enabled;
                     if ui.switch(&mut on, "").aria_label("启用").changed() {
@@ -750,18 +750,7 @@ fn stats(ui: &mut Ui<'_>, cx: &Cx<'_>) {
         ("没测过", count(None), None),
         ("用着的账号", cx.core.slots().len(), None),
     ];
-    // 一整条,每格一样宽,中间用竖线隔开
-    ui.row().w_fill().h(64).bg_surface().bordered().rounded_lg().items_center().children(|ui| {
-        for (at, (label, value, color)) in cells.into_iter().enumerate() {
-            if at > 0 {
-                ui.column().w(1).h(32).bg(theme.border).children(|_| {});
-            }
-            ui.column().w_fill().px(16).gap(2).children(|ui| {
-                ui.text(label).text_sm().muted().truncate();
-                ui.text(value).text_size(18).font_semibold().text_color(color.unwrap_or(theme.foreground));
-            });
-        }
-    });
+    strip(ui, &cells.map(|(label, value, color)| (label, value.to_string(), color)));
 }
 
 fn buttons(ui: &mut Ui<'_>, dialog: &str, label: &str) -> bool {

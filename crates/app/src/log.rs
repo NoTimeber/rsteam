@@ -31,6 +31,8 @@ pub struct Log {
     unread: usize,
     /// 没看过的里面有没有错误
     unread_error: bool,
+    /// 上次画之后又记了
+    changed: bool,
 }
 
 impl Log {
@@ -39,6 +41,7 @@ impl Log {
             self.lines.pop_front();
         }
         self.lines.push_back(Line { at: Local::now(), level, text: text.into() });
+        self.changed = true;
         if !self.open {
             self.unread += 1;
             self.unread_error |= level == Level::Error;
@@ -60,8 +63,13 @@ impl Log {
         self.unread_error = false;
     }
 
-    /// 画右下角的按钮和面板,盖在页面上面
+    pub fn changed(&self) -> bool {
+        self.changed
+    }
+
+    /// 画右下角的按钮和面板,盖在页面上面、弹窗下面
     pub fn show(&mut self, ui: &mut Ui<'_>) {
+        self.changed = false;
         ui.set_toast_position(ToastPosition::TopCenter);
         let (width, height) = ui.window_size();
         let shown = ui.animate("log-panel", if self.open { 1.0 } else { 0.0 });

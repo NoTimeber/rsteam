@@ -19,12 +19,13 @@ use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 
-use cpui::{CursorIcon, IconName, Rect, Response, Ui};
+use cpui::{Color, CursorIcon, IconName, Rect, Response, Style, Ui};
 use store::account_key;
 use store::proxies::{Binding, Candidates};
 
 use crate::core::{Core, Gc, Row, Snapshot, Status};
 use crate::log::{Level, Log};
+use list::Page;
 
 /// 导入的文件最大多大;选错成大文件时不至于卡住
 const FILE_MAX: u64 = 8 * 1024 * 1024;
@@ -35,6 +36,8 @@ pub struct Cx<'c> {
     pub data: &'c mut Snapshot,
     pub statuses: &'c HashMap<String, Status>,
     pub gcs: &'c HashMap<String, Gc>,
+    /// 换到这一页
+    pub go: &'c mut Option<Page>,
     pub log: &'c mut Log,
 }
 
@@ -264,11 +267,61 @@ pub fn proxy_view(cx: &Cx<'_>, row: &Row) -> ProxyView {
     }
 }
 
-/// 一格统计。
-pub fn stat(ui: &mut Ui<'_>, label: &str, value: impl std::fmt::Display) {
-    ui.column().px(14).py(10).gap(2).min_w(104).bg_surface().bordered().rounded_md().children(|ui| {
-        ui.text(label).text_sm().muted();
-        ui.text(value).font_semibold();
+/// 会滚动的页面最下面空这么多,滚到底时运行日志的按钮不挡内容。
+pub const LOG_ROOM: f32 = 72.0;
+
+/// 没有在线账号时的整页提示,带「去登录」。
+pub fn nobody_online(ui: &mut Ui<'_>, cx: &mut Cx<'_>, icon: IconName, text: &str) {
+    ui.empty("没有在线的账号").icon(icon).description(text).children(|ui| {
+        if ui.button("去登录").icon(IconName::Users).primary().clicked() {
+            *cx.go = Some(Page::Accounts);
+        }
+    });
+}
+
+/// 表单里没有账号可选时,代替选账号的框。
+pub fn log_in_first(ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+    ui.row().w_fill().h(32).gap(10).items_center().children(|ui| {
+        ui.text("没有在线账户，登录后才能选").muted();
+        if ui.button("去登录").small().outline().clicked() {
+            *cx.go = Some(Page::Accounts);
+        }
+    });
+}
+
+/// 表格有几行就多高,放不下才滚动。里面的表格要 `h_fill`。
+pub fn hug<R>(ui: &mut Ui<'_>, rows: usize, row_height: f32, table: impl FnOnce(&mut Ui<'_>) -> R) -> R {
+    // 表头和行一样高;3 是边框和表头下面的线
+    let height = (rows + 1) as f32 * row_height + 3.0;
+    ui.container(Style::column().w_fill().h_fill().max_h(height)).children(table)
+}
+
+/// 一整条统计,每格一样宽,中间用竖线隔开。
+pub fn strip(ui: &mut Ui<'_>, cells: &[(&str, String, Option<Color>)]) {
+    let theme = ui.theme();
+    let narrow = ui.window_size().0 < 1000.0;
+    ui.row().w_fill().h(64).bg_surface().bordered().rounded_lg().items_center().children(|ui| {
+        for (at, (label, value, color)) in cells.iter().enumerate() {
+            if at > 0 {
+                ui.column().w(1).h(32).bg(theme.border).children(|_| {});
+            }
+            ui.column().w_fill().px(if narrow { 10 } else { 16 }).gap(2).children(|ui| {
+                ui.text(label).text_sm().muted().truncate();
+                let value = ui.text(value).text_size(if narrow { 15 } else { 18 }).font_semibold();
+                value.text_color(color.unwrap_or(theme.foreground)).truncate();
+            });
+        }
+    });
+}
+
+/// 运行设置里的一行:左边名字和说明,右边按钮之类。
+pub fn setting(ui: &mut Ui<'_>, name: &str, about: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row().w_fill().min_h(60).px(16).py(10).gap(24).items_center().children(|ui| {
+        ui.column().w_fill().gap(2).children(|ui| {
+            ui.text(name).font_medium();
+            ui.text(about).text_sm().muted();
+        });
+        ui.row().gap(8).items_center().children(control);
     });
 }
 

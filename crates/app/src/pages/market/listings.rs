@@ -25,7 +25,6 @@ pub struct ListingsTab {
     accounts: Vec<String>,
     picker: AccountPicker,
     /// 第一次进来默认全选并读取
-    started: bool,
     loading: HashSet<String>,
     /// 账号键 → 它的在售
     found: BTreeMap<String, Vec<Listing>>,
@@ -103,8 +102,13 @@ impl ListingsTab {
     }
 
     #[cfg(test)]
+    pub fn reading(&self) -> bool {
+        !self.loading.is_empty()
+    }
+
+    #[cfg(test)]
     pub fn put_sample(&mut self, account: &str) {
-        (self.started, self.accounts) = (true, vec![account.to_owned()]);
+        self.accounts = vec![account.to_owned()];
         let statuses = [ListingStatus::Active, ListingStatus::ToConfirm, ListingStatus::OnHold];
         let listing = |at: usize| {
             let mut listing = Listing { id: at.to_string(), status: statuses[at % 3], ..Listing::default() };
@@ -128,11 +132,6 @@ impl ListingsTab {
 
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>) {
         self.accounts.retain(|key| tools.seat(key).is_some());
-        if !self.started {
-            self.started = true;
-            self.accounts = tools.seats.iter().map(|seat| seat.key.clone()).collect();
-            self.load(cx, tools);
-        }
         panel(
             ui,
             "我的在售",
@@ -142,6 +141,15 @@ impl ListingsTab {
                 this.sources(ui, cx, tools);
                 if !this.failures.is_empty() && ui.alert(this.failures.join("\n")).warning().closable().closed() {
                     this.failures.clear();
+                }
+                if this.found.is_empty() {
+                    let text = match () {
+                        () if !this.loading.is_empty() => "正在读取在售…",
+                        () if this.accounts.is_empty() => "先选账号，再点「读取在售」",
+                        () => "点「读取在售」",
+                    };
+                    ui.text(text).muted();
+                    return;
                 }
                 this.list(ui, cx, tools);
                 ui.text("「待确认」要在 Steam 手机 App 里确认后才会出现在市场上；「暂挂」是 Steam 的交易暂挂期，到期后自动在售。")
@@ -237,7 +245,6 @@ impl ListingsTab {
         if shown.is_empty() {
             let text = match () {
                 () if !self.loading.is_empty() => "正在读取在售…",
-                () if self.found.is_empty() => "点「读取在售」",
                 () => "没有在售的物品",
             };
             ui.text(text).muted();
@@ -261,6 +268,7 @@ impl ListingsTab {
             TableColumn::new("状态").w(72),
             TableColumn::new("买家付").w(88).align(Align::End),
             TableColumn::new("到手").w(88).align(Align::End),
+            TableColumn::new("").w(4),
             TableColumn::new("上架时间").w(136),
             TableColumn::new("账号").w(110),
             TableColumn::new("").w(36),
@@ -281,6 +289,7 @@ impl ListingsTab {
             });
             line.text(price(one.buyer_pays, one.currency));
             line.text(price(one.receive, one.currency));
+            line.text("");
             line.text(minute(one.created_at)).muted();
             line.text(name).truncate();
             line.cell(|ui| {

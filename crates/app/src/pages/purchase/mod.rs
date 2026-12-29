@@ -6,6 +6,7 @@ mod catalog;
 mod major;
 mod tasks;
 
+use crate::pages::LOG_ROOM;
 use chrono::{DateTime, Local};
 use cpui::{Container, IconName, Ui};
 use steam::gc::Game;
@@ -299,10 +300,10 @@ impl PurchasePage {
                         .gap(10)
                         .children(|ui| self.goods(ui, cx, &picked, None));
                     // 右下角留出运行日志按钮的位置
-                    ui.scroll().fill().gap(12).pb(40).children(|ui| self.side(ui, cx, &seats, &picked));
+                    ui.scroll().fill().gap(12).pb(LOG_ROOM - 24.0).children(|ui| self.side(ui, cx, &seats, &picked));
                 });
             } else {
-                ui.scroll().fill().gap(12).pb(56).children(|ui| {
+                ui.scroll().fill().gap(12).pb(LOG_ROOM).children(|ui| {
                     self.goods(ui, cx, &picked, Some(460.0));
                     self.side(ui, cx, &seats, &picked);
                 });
@@ -373,7 +374,8 @@ impl PurchasePage {
         let view = catalog::View { shelf, rates: &self.rates, picked, height };
         // 和右边的购物车一样放在卡片里
         let card = ui.card().p(16).gap(10);
-        let card = if height.is_none() { card.fill() } else { card };
+        // 还没有目录时只有一行字,不占满
+        let card = if height.is_none() && shelf.catalog.is_some() { card.fill() } else { card.w_fill() };
         match card.children(|ui| self.catalog.show(ui, &view)) {
             Some(catalog::Click::Add(def_index)) => {
                 if let Some(item) = shelf.catalog.as_ref().and_then(|catalog| catalog.find(def_index)) {

@@ -166,8 +166,11 @@ impl SellTab {
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>) {
         // 正在上架时账号掉线也不清空,等它报结果
         if tools.seat(&self.account).is_none() && self.selling.is_none() {
-            let account = tools.seats.first().map(|seat| seat.key.clone()).unwrap_or_default();
-            self.turn(account, if self.app == 0 { CS2 } else { self.app });
+            // 不替用户选
+            self.turn(String::new(), if self.app == 0 { CS2 } else { self.app });
+        }
+        if self.account.is_empty() {
+            return self.choose(ui, cx, tools);
         }
         let Some(seat) = tools.seat(&self.account).cloned() else {
             ui.text("正在上架的账号断线了，等它回来…").muted();
@@ -188,6 +191,20 @@ impl SellTab {
         }
     }
 
+    /// 还没选账号。
+    fn choose(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &Tools<'_>) {
+        panel(
+            ui,
+            "库存",
+            self,
+            |_, _| {},
+            |ui, this| {
+                this.toolbar(ui, cx, tools, "");
+                ui.text("先选一个账号，选好后读取它的库存").muted();
+            },
+        );
+    }
+
     fn inventory(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>, seat: &Seat) {
         let side = |ui: &mut Ui<'_>, this: &mut Self| {
             let Some(stacks) = &this.stacks else { return };
@@ -197,7 +214,7 @@ impl SellTab {
             ui.text(text).text_sm().muted();
         };
         panel(ui, "库存", self, side, |ui, this| {
-            this.toolbar(ui, cx, tools, seat);
+            this.toolbar(ui, cx, tools, &seat.name);
             if !this.error.is_empty() {
                 ui.alert(format_args!("库存没读到：{}", this.error)).danger();
             }
@@ -244,20 +261,23 @@ impl SellTab {
         });
     }
 
-    fn toolbar(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &Tools<'_>, seat: &Seat) {
+    fn toolbar(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &Tools<'_>, name: &str) {
         let options: Vec<(String, String)> = tools.seats.iter().map(|seat| (seat.key.clone(), seat.label())).collect();
         ui.flow().w_fill().gap(8).items_center().children(|ui| {
             let busy = self.busy();
             let (mut key, mut app) = (self.account.clone(), self.app);
-            ui.combobox(&mut key, &options).w(230).disabled(busy);
+            ui.combobox(&mut key, &options).placeholder("选择账号").w(230).disabled(busy);
             ui.select(&mut app, &GAMES).w(84).disabled(busy);
             if (&key, app) != (&self.account, self.app) {
                 self.turn(key, app);
                 return;
             }
-            let refresh = ui.button("刷新库存").outline().loading(self.loading).disabled(busy);
+            let refresh = ui.button("刷新库存").outline().loading(self.loading).disabled(busy || name.is_empty());
             if refresh.clicked() && !self.loading {
-                self.load(cx, &seat.name);
+                self.load(cx, name);
+            }
+            if name.is_empty() {
+                return;
             }
             ui.text_input(&mut self.search).placeholder("搜物品：中文或英文名").clearable().w(200);
             let mut only = !self.all;
@@ -579,6 +599,11 @@ impl SellTab {
     }
 
     #[cfg(test)]
+    pub fn reading(&self) -> bool {
+        self.loading
+    }
+
+    #[cfg(test)]
     pub fn put_sample(&mut self, account: &str, items: &[Item]) {
         self.turn(account.to_owned(), CS2);
         self.put(items);
@@ -601,7 +626,8 @@ fn stock_table(ui: &mut Ui<'_>, tools: &Tools<'_>, rows: &[&Stack], pending: &[P
         TableColumn::new("稀有度").w(84),
         TableColumn::new("总数").w(48).align(Align::End),
         TableColumn::new("可出售").w(56).align(Align::End),
-        TableColumn::new("说明").w(210),
+        TableColumn::new("").w(4),
+        TableColumn::new("说明").w(206),
     ];
     let (now, foreground) = (Utc::now().timestamp(), ui.theme().foreground);
     let mut toggled = None;
@@ -623,6 +649,7 @@ fn stock_table(ui: &mut Ui<'_>, tools: &Tools<'_>, rows: &[&Stack], pending: &[P
         line.text(&stack.rarity).truncate().text_color(color);
         line.text(stack.total);
         line.text(stack.sellable);
+        line.text("");
         line.text(stack.note(now)).muted().truncate();
     });
     toggled

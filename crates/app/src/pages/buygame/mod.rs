@@ -1,6 +1,7 @@
 //! 买游戏:选账号、按 subid 加游戏,用钱包余额买给账号自己。右边是最近一次的逐账号结果。
 //! 购买要先按各账号的区域查价、点确认;付款后没等到结果的账号核实之前不会再买。
 
+use crate::pages::{LOG_ROOM, log_in_first};
 use cpui::{Align, IconName, TableColumn, Ui};
 use steam::checkout::{Package, Paid};
 use store::{UnsurePayment, account_key};
@@ -392,7 +393,7 @@ impl BuyGamePage {
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let seats = seats(cx);
         self.selected.retain(|key| seats.iter().any(|seat| seat.key == *key));
-        ui.scroll().fill().px(24).pt(24).pb(56).gap(14).children(|ui| {
+        ui.scroll().fill().px(24).pt(24).pb(LOG_ROOM).gap(14).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
                 ui.title("买游戏");
                 ui.row().gap(16).children(|ui| {
@@ -428,6 +429,9 @@ impl BuyGamePage {
             ui.heading("购买配置");
             ui.text("购买账户（可多选；价格按第一个选的账号所在区域解析）").text_sm().muted();
             ui.row().w_fill().gap(6).items_center().children(|ui| {
+                if seats.is_empty() {
+                    return log_in_first(ui, cx);
+                }
                 let choices = seats.iter().map(|seat| Choice {
                     key: seat.key.clone(),
                     name: seat.name.clone(),
@@ -436,13 +440,8 @@ impl BuyGamePage {
                     kind: 0,
                 });
                 let choices: Vec<Choice> = choices.collect();
-                let hint = if seats.is_empty() {
-                    "暂无在线账户，先在账户页登录"
-                } else {
-                    "请选择在线账户"
-                };
-                self.picker.show(ui, cx, &mut self.selected, &choices, hint);
-                if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
+                self.picker.show(ui, cx, &mut self.selected, &choices, "请选择在线账户");
+                if ui.button("全选").small().ghost().clicked() {
                     self.selected = seats.iter().map(|seat| seat.key.clone()).collect();
                 }
                 if ui.button("清空选择").small().ghost().disabled(self.selected.is_empty()).clicked() {
@@ -545,6 +544,7 @@ impl BuyGamePage {
                 TableColumn::new("账号").w(96),
                 TableColumn::new("状态").w(66),
                 TableColumn::new("花费").w(72).align(Align::End),
+                TableColumn::new("").w(4),
                 TableColumn::new("详情").w_fill(),
             ];
             let height = super::market::table_height(task.lines.len().min(ROWS_SHOWN));
@@ -565,6 +565,7 @@ impl BuyGamePage {
                 // 没买成的没花钱
                 let spent = progress.total.filter(|_| !matches!(progress.state, State::Failed(_)));
                 row.text(spent.map_or("-".to_owned(), |total| price(total, line.currency, "")));
+                row.text("");
                 let detail = match &progress.state {
                     State::Failed(reason) => reason.clone(),
                     State::Unsure(_) => format!("可能已扣款 · 交易号 {}", progress.transaction),

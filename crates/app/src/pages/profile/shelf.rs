@@ -1,6 +1,7 @@
 //! 侧边栏的「资料库」:单独查看、导入、删除名称、头像、简介、国家/地区。
 //! 和「设置个人资料」是同一份,这边改了那边马上就是新的。
 
+use crate::pages::hug;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -271,7 +272,8 @@ impl ProfilePage {
     fn shelf_body(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let field = self.shelf.field;
         if field == COUNTRY {
-            self.country_picker(ui, cx);
+            // 选中的都在框里,不用再列一遍
+            return self.country_picker(ui, cx);
         }
         if !self.shelf.problem.is_empty() {
             ui.alert(&self.shelf.problem).danger();
@@ -284,10 +286,7 @@ impl ProfilePage {
                     IconName::Edit,
                     "点「随机生成」来一批，也可以自己粘贴或从 TXT 导入，一行一条，要换行的地方写 \\n。",
                 ),
-                AVATAR => {
-                    (IconName::Image, "点「随机生成」让软件画一批，或者选一个放头像的文件夹，支持 JPG、PNG、WebP。")
-                }
-                _ => (IconName::Globe, "在上面选几个国家/地区。"),
+                _ => (IconName::Image, "点「随机生成」让软件画一批，或者选一个放头像的文件夹，支持 JPG、PNG、WebP。"),
             };
             ui.empty(format_args!("资料库里还没有{}", LABELS[field])).icon(icon).description(hint).children(|_| {});
             return;
@@ -316,6 +315,18 @@ impl ProfilePage {
         if picked.placeholder("选几个国家/地区，分给各个账号").w_fill().changed() {
             self.save_library(ui, cx);
         }
+        let count = self.library.countries.len();
+        ui.row().w_fill().h(32).gap(8).items_center().children(|ui| {
+            if count == 0 {
+                ui.text("点上面的框选，可以选好几个").text_sm().muted();
+                return;
+            }
+            ui.text(format_args!("选了 {count} 个，点名字后面的叉可以去掉")).text_sm().muted();
+            ui.spacer();
+            if ui.button("清空").icon(IconName::Trash).small().ghost().clicked() {
+                self.ask_remove(ui, self.library.countries.iter().cloned().collect());
+            }
+        });
     }
 
     fn shelf_bar(&mut self, ui: &mut Ui<'_>, all: &[String]) {
@@ -359,18 +370,22 @@ impl ProfilePage {
         let mut selected = to_rows(&self.shelf.picked, found);
         let mut remove = None;
         let columns = [TableColumn::new(LABELS[field]).w_fill(), TableColumn::new("").w(48).align(Align::End)];
-        let table = ui.table(&columns, found.len()).row_height(36).h_fill().selection(&mut selected);
-        let changed = table
-            .show(|line, index| {
-                line.text(label(field, found[index])).truncate();
-                line.cell(|ui| {
-                    if icon_button(ui, IconName::Trash, "删除", true) {
-                        remove = Some(BTreeSet::from([found[index].to_owned()]));
-                    }
-                });
-            })
-            .response()
-            .changed();
+        let changed = hug(ui, found.len(), 36.0, |ui| {
+            ui.table(&columns, found.len())
+                .row_height(36)
+                .h_fill()
+                .selection(&mut selected)
+                .show(|line, index| {
+                    line.text(label(field, found[index])).truncate();
+                    line.cell(|ui| {
+                        if icon_button(ui, IconName::Trash, "删除", true) {
+                            remove = Some(BTreeSet::from([found[index].to_owned()]));
+                        }
+                    });
+                })
+                .response()
+                .changed()
+        });
         if changed {
             self.shelf.picked = to_ids(&selected, found);
         }

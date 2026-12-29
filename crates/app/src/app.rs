@@ -1,5 +1,6 @@
 //! 界面骨架:左侧导航、右侧页面、右下角的运行日志。
 
+use crate::pages::{LOG_ROOM, setting};
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -42,6 +43,8 @@ pub struct ToolApp {
     statuses: HashMap<String, Status>,
     /// 在线账号的 GC 连接
     gcs: HashMap<String, Gc>,
+    /// 页面要求换到的那一页,画完再换
+    go: Option<Page>,
     accounts: AccountsPage,
     proxies: ProxiesPage,
     inventory: InventoryPage,
@@ -82,6 +85,7 @@ impl ToolApp {
             data,
             statuses: HashMap::new(),
             gcs: HashMap::new(),
+            go: None,
             accounts: AccountsPage::default(),
             proxies: ProxiesPage::default(),
             inventory: InventoryPage::default(),
@@ -109,15 +113,15 @@ impl ToolApp {
         if self.broken.is_none() {
             self.core.check_time();
             self.core.start_uu();
-            let Self { core, data, statuses, gcs, log, buygame, purchase, wallet, .. } = self;
-            let mut cx = Cx { core, data, statuses, gcs, log };
+            let Self { core, data, statuses, gcs, go, log, buygame, purchase, wallet, .. } = self;
+            let mut cx = Cx { core, data, statuses, gcs, go, log };
             buygame.restore(&mut cx);
             purchase.restore(&mut cx);
             wallet.restore(&mut cx);
         }
         // 数据打不开时也查:新版本可能就是来修这个的
-        let Self { core, data, statuses, gcs, log, updates, .. } = self;
-        updates.check(&mut Cx { core, data, statuses, gcs, log });
+        let Self { core, data, statuses, gcs, go, log, updates, .. } = self;
+        updates.check(&mut Cx { core, data, statuses, gcs, go, log });
     }
 
     fn write(&mut self, level: Level, text: impl Into<String>) {
@@ -154,8 +158,8 @@ impl ToolApp {
             Event::Changed => {
                 self.accounts.changed();
                 self.reload();
-                let Self { core, data, statuses, gcs, log, uu, purchase, .. } = self;
-                let cx = &mut Cx { core, data, statuses, gcs, log };
+                let Self { core, data, statuses, gcs, go, log, uu, purchase, .. } = self;
+                let cx = &mut Cx { core, data, statuses, gcs, go, log };
                 uu.changed(cx);
                 purchase.changed(cx);
             }
@@ -165,49 +169,49 @@ impl ToolApp {
                 self.reload();
             }
             Event::Icon(url, bitmap) => {
-                let Self { core, data, statuses, gcs, log, inventory, market, .. } = self;
-                let mut cx = Cx { core, data, statuses, gcs, log };
+                let Self { core, data, statuses, gcs, go, log, inventory, market, .. } = self;
+                let mut cx = Cx { core, data, statuses, gcs, go, log };
                 inventory.handle(Event::Icon(url.clone(), bitmap.clone()), &mut cx);
                 market.handle(Event::Icon(url, bitmap), &mut cx);
             }
             Event::Purchase(event) => {
-                let Self { core, data, statuses, gcs, log, purchase, .. } = self;
-                purchase.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, purchase, .. } = self;
+                purchase.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::Uu(event) => {
-                let Self { core, data, statuses, gcs, log, uu, .. } = self;
-                uu.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, uu, .. } = self;
+                uu.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::Market(_) => {
-                let Self { core, data, statuses, gcs, log, market, .. } = self;
-                market.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, market, .. } = self;
+                market.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::BuyGame(event) => {
-                let Self { core, data, statuses, gcs, log, buygame, .. } = self;
-                buygame.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, buygame, .. } = self;
+                buygame.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::Wallet(event) => {
-                let Self { core, data, statuses, gcs, log, wallet, .. } = self;
-                wallet.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, wallet, .. } = self;
+                wallet.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::Update(event) => {
-                let Self { core, data, statuses, gcs, log, updates, .. } = self;
-                updates.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, updates, .. } = self;
+                updates.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             Event::Inventory(..) => {
                 if let Event::Inventory(key, Ok(items)) = &event {
                     self.accounts.inventory_read(key, items.len());
                 }
-                let Self { core, data, statuses, gcs, log, inventory, .. } = self;
-                inventory.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, inventory, .. } = self;
+                inventory.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
             event @ (Event::Profile(..)
             | Event::Confirmations(..)
             | Event::Responded(..)
             | Event::HistoryPage(..)
             | Event::HistoryDone(..)) => {
-                let Self { core, data, statuses, gcs, log, accounts, .. } = self;
-                accounts.handle(event, &mut Cx { core, data, statuses, gcs, log });
+                let Self { core, data, statuses, gcs, go, log, accounts, .. } = self;
+                accounts.handle(event, &mut Cx { core, data, statuses, gcs, go, log });
             }
         }
     }
@@ -292,8 +296,8 @@ impl ToolApp {
         self.wallet.gained = gained;
         let entry = list::find(self.page);
         if self.page == Page::BuyGame && self.broken.is_none() {
-            let Self { core, data, statuses, gcs, log, buygame, .. } = self;
-            return buygame.show(ui, &mut Cx { core, data, statuses, gcs, log });
+            let Self { core, data, statuses, gcs, go, log, buygame, .. } = self;
+            return buygame.show(ui, &mut Cx { core, data, statuses, gcs, go, log });
         }
         if matches!(
             self.page,
@@ -319,6 +323,7 @@ impl ToolApp {
                 data,
                 statuses,
                 gcs,
+                go,
                 log,
                 accounts,
                 proxies,
@@ -330,7 +335,7 @@ impl ToolApp {
                 page,
                 ..
             } = self;
-            let mut cx = Cx { core, data, statuses, gcs, log };
+            let mut cx = Cx { core, data, statuses, gcs, go, log };
             match page {
                 Page::Accounts => accounts.show(ui, &mut cx),
                 Page::Library => accounts.show_library(ui, &mut cx),
@@ -343,49 +348,44 @@ impl ToolApp {
             }
             return;
         }
-        ui.scroll().fill().p(24).gap(16).children(|ui| {
+        ui.scroll().fill().p(24).pb(LOG_ROOM).gap(16).children(|ui| {
             ui.title(entry.label);
-            match self.page {
-                Page::Settings => self.settings(ui),
-                _ => {
-                    ui.empty("这一页还没迁移过来").icon(entry.icon).description(entry.summary).children(|_| {});
-                }
-            }
+            self.settings(ui);
         });
     }
 
     fn settings(&mut self, ui: &mut Ui<'_>) {
-        ui.card().children(|ui| {
-            ui.heading("外观");
-            if ui.select(&mut self.appearance, &APPEARANCES).changed() {
-                ui.set_appearance(self.appearance);
-            }
-        });
-        let Self { core, data, statuses, gcs, log, updates, .. } = self;
-        updates.settings(ui, &mut Cx { core, data, statuses, gcs, log });
-        ui.card().children(|ui| {
-            ui.heading("内存占用");
-            match memory::usage() {
+        // 太宽的话右边的按钮离左边的说明太远
+        ui.column().w_fill().max_w(860).bg_surface().bordered().rounded_lg().children(|ui| {
+            setting(ui, "外观", "浅色、深色，或者跟着 Windows 走", |ui| {
+                if ui.select(&mut self.appearance, &APPEARANCES).w(160).changed() {
+                    ui.set_appearance(self.appearance);
+                }
+            });
+            ui.separator();
+            let Self { core, data, statuses, gcs, go, log, updates, .. } = self;
+            updates.settings(ui, &mut Cx { core, data, statuses, gcs, go, log });
+            ui.separator();
+            let usage = match memory::usage() {
                 Some(usage) => {
                     let (set, private) = (memory::megabytes(usage.working_set), memory::megabytes(usage.private));
-                    ui.text(format_args!("工作集 {set:.1} MB，专用内存 {private:.1} MB"));
+                    format!("工作集 {set:.1} MB，专用内存 {private:.1} MB")
                 }
-                None => {
-                    ui.text("读不到内存占用").muted();
+                None => "读不到".to_owned(),
+            };
+            setting(ui, "内存占用", &usage, |_| {});
+            ui.separator();
+            let about = "用匿名身份连一次 Steam，不登录任何账号。结果写在右下角的运行日志里。";
+            setting(ui, "Steam 连接检测", about, |ui| {
+                let button = ui.button("检测连接").icon(IconName::Globe).outline().loading(self.probing);
+                if button.clicked() && !self.probing {
+                    self.core.probe();
+                    self.probing = true;
+                    self.write(Level::Info, "正在连接 Steam…");
                 }
-            }
-            ui.request_repaint_after(MEMORY_REFRESH);
+            });
         });
-        ui.card().children(|ui| {
-            ui.heading("Steam 连接检测");
-            ui.text("用匿名身份连一次 Steam，不登录任何账号。结果写在右下角的运行日志里。").muted();
-            let button = ui.button("检测连接").icon(IconName::Globe).primary().loading(self.probing);
-            if button.clicked() && !self.probing {
-                self.core.probe();
-                self.probing = true;
-                self.write(Level::Info, "正在连接 Steam…");
-            }
-        });
+        ui.request_repaint_after(MEMORY_REFRESH);
     }
 }
 
@@ -436,6 +436,8 @@ impl App for ToolApp {
         for event in self.core.drain() {
             self.handle(event);
         }
+        // 先画运行日志的按钮,打开的弹窗才能盖住它
+        self.log.show(ui);
         // 到位后就不再要求重画
         let motion = Motion::new(FOLD_SECONDS).cubic_bezier(0.2, 0.0, 0.0, 1.0);
         let open = ui.animate_with("sidebar", if self.folded { 0.0 } else { 1.0 }, motion);
@@ -445,11 +447,21 @@ impl App for ToolApp {
             self.content(ui, open);
             self.accounts.tidy(&mut self.core);
         });
-        let Self { core, data, statuses, gcs, log, updates, closing, .. } = self;
-        let mut cx = Cx { core, data, statuses, gcs, log };
+        let Self { core, data, statuses, gcs, go, log, updates, closing, .. } = self;
+        let mut cx = Cx { core, data, statuses, gcs, go, log };
         updates.dialog(ui, &mut cx);
         closing.dialog(ui, &mut cx);
-        self.log.show(ui);
+        if let Some(page) = self.go.take() {
+            self.page = page;
+            if page == Page::Accounts {
+                self.accounts.home();
+            }
+            ui.request_repaint_after(Duration::ZERO);
+        }
+        if self.log.changed() {
+            // 按钮已经画过了,再画一次才看得到新的条数
+            ui.request_repaint_after(Duration::ZERO);
+        }
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
@@ -1215,6 +1227,34 @@ mod tests {
         }
     }
 
+    /// 市场的几页不替用户选账号,也就不会一打开就去读。
+    #[test]
+    fn market_waits_for_a_choice() {
+        for tab in 1..4 {
+            let mut app = sample();
+            app.page = Page::Market;
+            app.market.open_tab(tab);
+            let mut window = Window::new(app, theme::themes().0);
+            window.settle();
+            window.shot(&format!("market-unpicked-{tab}"));
+            assert!(!window.app.market.reading(), "第 {tab} 页");
+        }
+    }
+
+    #[test]
+    fn log_in_button_goes_to_the_accounts() {
+        let mut app = ToolApp::new(Store::in_memory());
+        app.page = Page::Inventory;
+        app.accounts.open_groups(None);
+        let mut window = Window::sized(app, theme::themes().0, (1300.0, 820.0));
+        window.click(754.0, 496.0);
+        assert_eq!(window.app.page, Page::Accounts);
+        let list = window.shot("went-to-accounts");
+        window.app.accounts.home();
+        window.settle();
+        assert!(list == window.shot("went-to-accounts"), "要在账户列表,不是分组");
+    }
+
     /// 重开软件后账号都是离线,也不会自己去登录;开着自动发货的要提醒。
     #[test]
     fn nothing_logs_in_by_itself() {
@@ -1233,7 +1273,7 @@ mod tests {
         }
         assert!(window.app.statuses.values().all(|status| *status == Status::Offline));
         window.shot("uu-offline");
-        window.click(1090.0, 107.0);
+        window.click(1097.0, 107.0);
         window.wait(|app| app.statuses.get("demo_user08").is_some_and(|status| *status != Status::Offline));
     }
 
@@ -1246,13 +1286,13 @@ mod tests {
         app.core.start_uu();
         app.page = Page::Uu;
         let mut window = Window::new(app, theme::themes().0);
-        window.click(711.0, 176.0);
+        window.click(849.0, 148.0);
         assert!(window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
         // 账号离线,多了一行提醒,下面的都往下挪了
-        window.click(711.0, 230.0);
+        window.click(849.0, 202.0);
         assert!(!window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
         window.shot("uu-before-remove");
-        window.click(1030.0, 192.0);
+        window.click(1132.0, 202.0);
         window.shot("uu-remove");
         assert_eq!(window.app.core.uu().accounts.len(), 1, "要先确认");
         window.press(cpui::Key::Escape);
@@ -1380,8 +1420,8 @@ mod tests {
         let payment =
             store::UnsurePayment { name, transaction, reason: "超时".into(), ..store::UnsurePayment::default() };
         app.core.store().save_unsure_payment(store::Paying::Game, payment).unwrap();
-        let ToolApp { core, data, statuses, gcs, log, buygame, .. } = &mut app;
-        buygame.restore(&mut Cx { core, data, statuses, gcs, log });
+        let ToolApp { core, data, statuses, gcs, go, log, buygame, .. } = &mut app;
+        buygame.restore(&mut Cx { core, data, statuses, gcs, go, log });
         app.page = Page::BuyGame;
         let mut window = Window::sized(app, theme::themes().0, (1300.0, 820.0));
         assert_eq!(window.app.buygame.state(), (0, 1));
@@ -1450,8 +1490,8 @@ mod tests {
             at: 1_766_800_000,
         };
         app.core.store().save_unsure_code(code).unwrap();
-        let ToolApp { core, data, statuses, gcs, log, wallet, .. } = &mut app;
-        wallet.restore(&mut Cx { core, data, statuses, gcs, log });
+        let ToolApp { core, data, statuses, gcs, go, log, wallet, .. } = &mut app;
+        wallet.restore(&mut Cx { core, data, statuses, gcs, go, log });
         app.page = Page::Wallet;
         let mut window = Window::sized(app, theme::themes().0, (1300.0, 900.0));
         assert_eq!(window.app.wallet.state().1, 1);
@@ -1663,8 +1703,8 @@ mod tests {
             ..store::UnsurePayment::default()
         };
         window.app.core.store().save_unsure_payment(store::Paying::Tokens, held).unwrap();
-        let ToolApp { core, data, statuses, gcs, log, purchase, .. } = &mut window.app;
-        purchase.restore(&mut Cx { core, data, statuses, gcs, log });
+        let ToolApp { core, data, statuses, gcs, go, log, purchase, .. } = &mut window.app;
+        purchase.restore(&mut Cx { core, data, statuses, gcs, go, log });
         assert_eq!((window.app.purchase.major_state().1, window.app.purchase.unsure_count()), (1, 0));
         window.open("major");
         window.shot("purchase-redeem-unsure");
@@ -1683,8 +1723,8 @@ mod tests {
             pushed: None,
         };
         window.app.core.store().save_unsure_payment(store::Paying::InGame, order).unwrap();
-        let ToolApp { core, data, statuses, gcs, log, purchase, .. } = &mut window.app;
-        purchase.restore(&mut Cx { core, data, statuses, gcs, log });
+        let ToolApp { core, data, statuses, gcs, go, log, purchase, .. } = &mut window.app;
+        purchase.restore(&mut Cx { core, data, statuses, gcs, go, log });
         window.settle();
         assert_eq!(window.app.purchase.unsure_count(), 1);
         let waiting = window.shot("purchase-unsure");

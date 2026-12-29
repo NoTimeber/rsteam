@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use steam::inventory::Item;
 
 use super::stock::{self, Filters, Order, Stats, Trade, TradeFilter};
-use super::{Cx, stat};
+use super::{Cx, hug, nobody_online, strip};
 use crate::core::inventory::Icons;
 use crate::core::{Event, Status};
 use crate::log::Level;
@@ -164,7 +164,7 @@ impl InventoryPage {
             self.header(ui, cx, &online);
             if online.is_empty() {
                 let text = "先到「账户管理」登录账号，再回来看它的库存。";
-                ui.empty("没有在线的账号").icon(IconName::Package).description(text).children(|_| {});
+                nobody_online(ui, cx, IconName::Package, text);
                 return;
             }
             if self.selected.is_empty() {
@@ -197,20 +197,17 @@ impl InventoryPage {
 
     fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, online: &[(String, String)]) {
         let mut view = self.view.clone().unwrap_or_default();
+        // 窄窗口一行放不下,显示方式换到下面
+        let narrow = ui.window_size().0 < 1000.0;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.title("库存管理");
             ui.spacer();
             if online.is_empty() {
                 return;
             }
-            ui.segmented(&mut view.stacked).aria_label("逐件或堆叠").children(|modes| {
-                modes.item(false, "逐件");
-                modes.item(true, "堆叠");
-            });
-            ui.segmented(&mut view.list).aria_label("卡片或列表").children(|modes| {
-                modes.item(false, "卡片");
-                modes.item(true, "列表");
-            });
+            if !narrow {
+                modes(ui, &mut view);
+            }
             let mut key = self.selected.clone();
             if ui.combobox(&mut key, online).placeholder("选择账号").w(260).changed() && key != self.selected {
                 self.select(key, cx);
@@ -221,6 +218,9 @@ impl InventoryPage {
                 self.load(cx, true);
             }
         });
+        if narrow && self.loaded.is_some() {
+            ui.row().gap(8).children(|ui| modes(ui, &mut view));
+        }
         self.save_view(ui, cx, view);
     }
 
@@ -249,17 +249,19 @@ impl InventoryPage {
     fn stats(&self, ui: &mut Ui<'_>, now: i64) {
         let (Some(loaded), Some(shown)) = (&self.loaded, &self.shown) else { return };
         let stats = &shown.stats;
-        ui.flow().w_fill().gap(8).children(|ui| {
-            stat(ui, "物品总数", stats.total);
-            stat(ui, "不同物品", stats.kinds);
-            stat(ui, "可交易", stats.tradable);
-            stat(ui, "冷却中", stats.cooling);
-            stat(ui, "不可交易", stats.locked);
-            if let Some(at) = stats.next_unlock {
-                stat(ui, "最早解锁", stock::short_time(at, now));
-            }
-            stat(ui, "更新时间", loaded.at.format("%H:%M:%S"));
-        });
+        let theme = ui.theme();
+        let mut cells = vec![
+            ("物品总数", stats.total.to_string(), None),
+            ("不同物品", stats.kinds.to_string(), None),
+            ("可交易", stats.tradable.to_string(), (stats.tradable > 0).then_some(theme.success)),
+            ("冷却中", stats.cooling.to_string(), (stats.cooling > 0).then_some(theme.warning)),
+            ("不可交易", stats.locked.to_string(), None),
+        ];
+        if let Some(at) = stats.next_unlock {
+            cells.push(("最早解锁", stock::short_time(at, now), None));
+        }
+        cells.push(("更新时间", loaded.at.format("%H:%M:%S").to_string(), None));
+        strip(ui, &cells);
     }
 
     fn toolbar(&mut self, ui: &mut Ui<'_>) {
@@ -566,6 +568,17 @@ fn card(ui: &mut Ui<'_>, items: &[Item], cell: &[usize], icons: &Icons, now: i64
     response.clicked()
 }
 
+fn modes(ui: &mut Ui<'_>, view: &mut View) {
+    ui.segmented(&mut view.stacked).aria_label("逐件或堆叠").children(|modes| {
+        modes.item(false, "逐件");
+        modes.item(true, "堆叠");
+    });
+    ui.segmented(&mut view.list).aria_label("卡片或列表").children(|modes| {
+        modes.item(false, "卡片");
+        modes.item(true, "列表");
+    });
+}
+
 /// 返回点了第几行。
 fn list(
     ui: &mut Ui<'_>,
@@ -584,25 +597,29 @@ fn list(
         TableColumn::new("交易").w(142),
     ];
     if stacked {
-        columns.insert(2, TableColumn::new("数量").w(64).align(Align::End));
+        columns.insert(2, TableColumn::new("数量").w(56).align(Align::End));
+        columns.insert(3, TableColumn::new("").w(4));
     }
     let mut selected = None;
-    ui.table(&columns, cells.len()).row_height(44).h_fill().selected(&mut selected).show(|line, index| {
-        let cell = &cells[index];
-        let item = &items[cell[0]];
-        let about = &item.about;
-        line.cell(|ui| picture(ui, item, icons, 30.0, 40.0));
-        line.text(&about.name).truncate();
-        if stacked {
-            line.text(format_args!("×{}", cell.len()));
-        }
-        line.text(&about.kind).muted().truncate();
-        line.cell(|ui| rarity_badge(ui, item));
-        match item.wear {
-            Some(wear) if cell.len() == 1 => line.text(format_args!("{wear:.6} {}", about.exterior)),
-            _ => line.text(&about.exterior).muted(),
-        };
-        line.cell(|ui| cell_badge(ui, items, cell, now));
+    hug(ui, cells.len(), 44.0, |ui| {
+        ui.table(&columns, cells.len()).row_height(44).h_fill().selected(&mut selected).show(|line, index| {
+            let cell = &cells[index];
+            let item = &items[cell[0]];
+            let about = &item.about;
+            line.cell(|ui| picture(ui, item, icons, 30.0, 40.0));
+            line.text(&about.name).truncate();
+            if stacked {
+                line.text(format_args!("×{}", cell.len()));
+                line.text("");
+            }
+            line.text(&about.kind).muted().truncate();
+            line.cell(|ui| rarity_badge(ui, item));
+            match item.wear {
+                Some(wear) if cell.len() == 1 => line.text(format_args!("{wear:.6} {}", about.exterior)),
+                _ => line.text(&about.exterior).muted(),
+            };
+            line.cell(|ui| cell_badge(ui, items, cell, now));
+        })
     });
     selected
 }

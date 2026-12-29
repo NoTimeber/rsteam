@@ -1,5 +1,6 @@
 //! 新旧对照:每个账号一行,可以逐个调整;确认后开始,在同一张表里看进度。
 
+use crate::pages::hug;
 use cpui::{IconName, TableColumn, Ui};
 
 use super::plan::{self, check_name};
@@ -193,29 +194,31 @@ impl ProfilePage {
         ]);
         let busy = self.running();
         let (mut edit, mut removed) = (None, None);
-        ui.table(&columns, self.lines.len()).row_height(52).h_fill().show(|cells, at| {
-            let line = &self.lines[at];
-            let old: Option<&Look> = line.old.as_ref().and_then(|old| old.as_ref().ok());
-            cells.text(&line.name).truncate().tooltip(&line.name);
-            cells.cell(|ui| self.avatar_cell(ui, line, old));
-            cells.cell(|ui| change(ui, line.want.name.as_deref(), old.map(|old| old.name.as_str())));
-            if wide {
-                cells.cell(|ui| change(ui, line.want.summary.as_deref(), old.map(|old| old.summary.as_str())));
-            }
-            let new = line.want.country.as_deref().map(country_name);
-            cells.cell(|ui| change(ui, new, old.map(|old| country_name(&old.country))));
-            cells.cell(|ui| state_cell(ui, line));
-            cells.cell(|ui| {
-                ui.row().gap(2).children(|ui| {
-                    let open = !busy && line.state != State::Done;
-                    if icon_button(ui, IconName::Edit, "单独调整", open && !line.restore) {
-                        edit = Some(at);
-                    }
-                    if icon_button(ui, IconName::Close, "这次不改这个账号", open) {
-                        removed = Some(at);
-                    }
+        hug(ui, self.lines.len(), 52.0, |ui| {
+            ui.table(&columns, self.lines.len()).row_height(52).h_fill().show(|cells, at| {
+                let line = &self.lines[at];
+                let old: Option<&Look> = line.old.as_ref().and_then(|old| old.as_ref().ok());
+                cells.text(&line.name).truncate().tooltip(&line.name);
+                cells.cell(|ui| self.avatar_cell(ui, line, old));
+                cells.cell(|ui| change(ui, line.want.name.as_deref(), old.map(|old| old.name.as_str())));
+                if wide {
+                    cells.cell(|ui| change(ui, line.want.summary.as_deref(), old.map(|old| old.summary.as_str())));
+                }
+                let new = line.want.country.as_deref().map(country_name);
+                cells.cell(|ui| change(ui, new, old.map(|old| country_name(&old.country))));
+                cells.cell(|ui| state_cell(ui, line));
+                cells.cell(|ui| {
+                    ui.row().gap(2).children(|ui| {
+                        let open = !busy && line.state != State::Done;
+                        if icon_button(ui, IconName::Edit, "单独调整", open && !line.restore) {
+                            edit = Some(at);
+                        }
+                        if icon_button(ui, IconName::Close, "这次不改这个账号", open) {
+                            removed = Some(at);
+                        }
+                    });
                 });
-            });
+            })
         });
         if let Some(at) = removed {
             self.lines.remove(at);

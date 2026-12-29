@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::Local;
-use cpui::{IconName, Ui};
+use cpui::{IconName, Style, Ui};
 
 use super::{Cx, footer, icon_button, natural};
 use crate::core::uu::{Account, INTERVAL_MAX, INTERVAL_MIN, Job, JobView, Loose, Outcome, UuEvent, View};
@@ -14,9 +14,10 @@ use crate::core::{Row, Status};
 use crate::log::Level;
 use token::TokenForm;
 
-/// 窗口比这宽时开关排成一行
-const WIDE: f32 = 1600.0;
-const NARROW: f32 = 1100.0;
+/// 窗口比这窄时在线状态写到名字下面,统计放到展开里
+const NARROW: f32 = 1200.0;
+const HEAD: f32 = 36.0;
+const ROW: f32 = 48.0;
 
 enum Act {
     Set(String, Job, bool),
@@ -38,6 +39,8 @@ pub struct UuPage {
     open: BTreeSet<String>,
     form: TokenForm,
     removing: (String, String),
+    /// 上次画出来所有行一共多高
+    tall: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,32 +133,22 @@ fn stats_text(account: &Account) -> String {
     text
 }
 
-/// 各列的宽度;统计那列占剩下的。
+/// 各列的宽度;名字和统计两列分剩下的。
 struct Widths {
-    name: f32,
     online: f32,
-    status: f32,
-    switches: f32,
+    switch: f32,
     actions: f32,
-    /// 窄窗口放不下 UU 和统计两列,放到展开里
     narrow: bool,
 }
 
-const UU_WIDTH: f32 = 96.0;
-
 impl Widths {
     fn of(window: f32) -> Self {
-        if window < NARROW {
-            return Self { name: 96.0, online: 104.0, status: 84.0, switches: 140.0, actions: 106.0, narrow: true };
-        }
-        let wide = window >= WIDE;
+        let narrow = window < NARROW;
         Self {
-            name: if wide { 150.0 } else { 100.0 },
-            online: 108.0,
-            status: if wide { 160.0 } else { 84.0 },
-            switches: if wide { 390.0 } else { 140.0 },
-            actions: if window >= 1300.0 { 290.0 } else { 194.0 },
-            narrow: false,
+            online: 116.0,
+            switch: if narrow { 72.0 } else { 104.0 },
+            actions: if narrow { 152.0 } else { 172.0 },
+            narrow,
         }
     }
 }
@@ -196,16 +189,33 @@ impl UuPage {
             }
             self.offline(ui, cx);
             let widths = Widths::of(ui.window_size().0);
-            head(ui, &widths);
-            ui.scroll().fill().children(|ui| {
-                for account in &self.view.accounts {
-                    ui.key(&account.key, |ui| account_row(ui, cx, account, &widths, &mut self.open, &mut act));
-                    ui.separator();
-                }
-                for token in &self.view.loose {
-                    ui.key(&token.id, |ui| loose_row(ui, cx, token, &self.view.accounts, &widths, &mut act));
-                    ui.separator();
-                }
+            // 有几行就多高,放不下才滚动;3 是边框和表头下面的线
+            let frame = ui.container(Style::column().w_fill().h_fill().max_h(HEAD + self.tall + 3.0));
+            frame.bg_surface().bordered().rounded_lg().overflow_hidden().children(|ui| {
+                head(ui, &widths);
+                ui.separator();
+                ui.scroll().fill().children(|ui| {
+                    let (_, rows) = ui.column().w_fill().children_with_response(|ui| {
+                        let mut first = true;
+                        for account in &self.view.accounts {
+                            if !std::mem::take(&mut first) {
+                                ui.separator();
+                            }
+                            ui.key(&account.key, |ui| account_row(ui, cx, account, &widths, &mut self.open, &mut act));
+                        }
+                        for token in &self.view.loose {
+                            if !std::mem::take(&mut first) {
+                                ui.separator();
+                            }
+                            ui.key(&token.id, |ui| loose_row(ui, cx, token, &self.view.accounts, &widths, &mut act));
+                        }
+                    });
+                    let tall = rows.rect().h;
+                    if (tall - self.tall).abs() > 0.5 {
+                        self.tall = tall;
+                        ui.request_repaint_after(Duration::ZERO);
+                    }
+                });
             });
             footer(ui, "软件开着才会自动发货和上架。网页版的自动发货要关掉，两边别同时开");
         });
@@ -225,7 +235,7 @@ impl UuPage {
             "已绑定 {count}　在线 {online} / {count}　这次发货 {delivered}　轮询 {}",
             interval_text(self.view.interval)
         );
-        let narrow = ui.window_size().0 < NARROW;
+        let narrow = ui.window_size().0 < 1100.0;
         ui.row().w_fill().gap(8).items_end().children(|ui| {
             ui.column().gap(2).children(|ui| {
                 ui.title("UU发货");
@@ -395,18 +405,20 @@ fn minutes(interval: Duration) -> f64 {
 }
 
 fn head(ui: &mut Ui<'_>, widths: &Widths) {
-    ui.row().w_fill().px(8).py(6).gap(8).bg_surface().rounded_md().children(|ui| {
+    let label = |ui: &mut Ui<'_>, text: &str, width: f32| drop(ui.text(text).text_sm().muted().w(width));
+    ui.row().w_fill().h(HEAD).px(12).gap(8).items_center().children(|ui| {
         ui.column().w(24).children(|_| {});
-        ui.text("账号").text_sm().muted().w(widths.name);
+        ui.text("账号").text_sm().muted().w_fill();
         if !widths.narrow {
-            ui.text("UU").text_sm().muted().w(UU_WIDTH);
+            label(ui, "在线", widths.online);
         }
-        for (width, label) in [(widths.online, "在线"), (widths.status, "发货状态"), (widths.switches, "开关")]
-        {
-            ui.text(label).text_sm().muted().w(width);
+        for text in ["CS2发货", "TF2发货", "自动上架"] {
+            label(ui, text, widths.switch);
         }
-        ui.text(if widths.narrow { "" } else { "统计" }).text_sm().muted().w_fill();
-        ui.text("操作").text_sm().muted().w(widths.actions);
+        if !widths.narrow {
+            ui.text("统计").text_sm().muted().w_fill();
+        }
+        label(ui, "操作", widths.actions);
     });
 }
 
@@ -421,7 +433,8 @@ fn account_row(
     let row = cx.data.rows.iter().find(|row| row.key == account.key);
     let status = cx.status(&account.key);
     let opened = open.contains(&account.key);
-    ui.row().w_fill().px(8).py(8).gap(8).items_center().children(|ui| {
+    let (text, tone, tip) = online_hint(row, status, cx.core.has_web(&account.key));
+    ui.row().w_fill().h(ROW).px(12).gap(8).items_center().children(|ui| {
         ui.column().w(24).children(|ui| {
             let (icon, tip) =
                 if opened { (IconName::ChevronDown, "收起") } else { (IconName::ChevronRight, "展开") };
@@ -433,48 +446,50 @@ fn account_row(
                 };
             }
         });
-        ui.text(&account.name).font_semibold().truncate().w(widths.name);
+        ui.column().w_fill().children(|ui| {
+            ui.text(&account.name).font_medium().truncate().tooltip(&account.name);
+            ui.row().gap(6).items_center().children(|ui| {
+                if widths.narrow {
+                    badge(ui, text, tone, tip);
+                } else {
+                    seller(ui, account);
+                }
+            });
+        });
         if !widths.narrow {
-            ui.column().w(UU_WIDTH).gap(2).children(|ui| seller(ui, account));
+            ui.row().w(widths.online).children(|ui| badge(ui, text, tone, tip));
         }
-        ui.row().w(widths.online).children(|ui| {
-            let (text, tone, tip) = online_hint(row, status, cx.core.has_web(&account.key));
-            badge(ui, text, tone, tip);
-        });
-        ui.flow().w(widths.status).gap(4).children(|ui| {
-            for (job, game) in [(Job::Cs2, "CS2"), (Job::Tf2, "TF2")] {
-                let (text, tone) = job_state(account.job(job));
-                badge(ui, &format!("{game} {text}"), tone, &account.job(job).error);
-            }
-            let list = account.job(Job::List);
-            if list.running {
-                badge(ui, "上架中", Tone::Warn, "");
-            } else if !list.error.is_empty() {
-                badge(ui, "上架错误", Tone::Bad, &list.error);
-            }
-        });
-        ui.flow().w(widths.switches).gap(8).children(|ui| {
-            for (job, label) in [(Job::Cs2, "CS2发货"), (Job::Tf2, "TF2发货"), (Job::List, "自动上架(CS2)")] {
-                let mut on = account.job(job).on;
-                if ui.switch(&mut on, label).changed() {
+        for job in [Job::Cs2, Job::Tf2, Job::List] {
+            let view = account.job(job);
+            ui.row().w(widths.switch).gap(6).items_center().children(|ui| {
+                let mut on = view.on;
+                if ui.switch(&mut on, "").aria_label(job.label()).changed() {
                     *act = Some(Act::Set(account.key.clone(), job, on));
                 }
-            }
-        });
-        if widths.narrow {
-            ui.spacer();
-        } else {
-            ui.text(stats_text(account)).text_sm().muted().w_fill();
+                if widths.narrow {
+                    // 放不下字,用图标
+                    job_icon(ui, view);
+                } else if view.running {
+                    badge(ui, if job == Job::List { "上架中" } else { "发货中" }, Tone::Warn, "");
+                } else if !view.error.is_empty() {
+                    badge(ui, "错误", Tone::Bad, &view.error);
+                }
+            });
         }
-        ui.flow().w(widths.actions).gap(6).children(|ui| {
-            if row.is_some() && !status.is_active() && ui.button("登录账户").small().primary().clicked() {
+        if !widths.narrow {
+            let stats = stats_text(account);
+            ui.text(&stats).text_sm().muted().truncate().w_fill().tooltip(&stats);
+        }
+        ui.row().w(widths.actions).gap(6).items_center().children(|ui| {
+            if row.is_some() && !status.is_active() && ui.button("登录").small().primary().clicked() {
                 *act = Some(Act::LogIn(account.name.clone()));
             }
             let busy = account.job(Job::List).running;
             if ui.button("立即上架").small().outline().loading(busy).clicked() && !busy {
                 *act = Some(Act::List(account.key.clone()));
             }
-            if ui.button("删除 Token").icon(IconName::Trash).small().outline().clicked() {
+            ui.spacer();
+            if icon_button(ui, IconName::Trash, "删除 Token", true) {
                 *act = Some(Act::RemoveAccount(account.key.clone(), account.name.clone()));
             }
         });
@@ -487,7 +502,7 @@ fn account_row(
 /// 悠悠昵称,token 过期了标出来。
 fn seller(ui: &mut Ui<'_>, account: &Account) {
     let nickname = if account.nickname.is_empty() { "（无昵称）" } else { &account.nickname };
-    let text = ui.text(nickname).truncate();
+    let text = ui.text(format_args!("悠悠：{nickname}")).text_sm().muted().truncate();
     if let Some(expires) = account.expires {
         text.tooltip(format_args!("Token 有效期到 {}", expires.format("%Y-%m-%d %H:%M")));
         if expires < Local::now() {
@@ -496,24 +511,27 @@ fn seller(ui: &mut Ui<'_>, account: &Account) {
     }
 }
 
-fn job_state(job: &JobView) -> (&'static str, Tone) {
-    if job.running {
-        ("发货中", Tone::Warn)
-    } else if job.error.is_empty() {
-        ("空闲", Tone::Plain)
-    } else {
-        ("错误", Tone::Bad)
-    }
+fn job_icon(ui: &mut Ui<'_>, job: &JobView) {
+    let theme = ui.theme();
+    let (icon, color, tip) = match () {
+        () if job.running => (IconName::Clock, theme.warning, "正在做"),
+        () if !job.error.is_empty() => (IconName::Warning, theme.danger, job.error.as_str()),
+        () => return,
+    };
+    let (_, response) = ui.row().children_with_response(|ui| drop(ui.icon(icon).text_color(color)));
+    ui.tooltip(&response, tip);
 }
 
 /// 展开的部分:错误、最近发货、最近日志。
 fn details(ui: &mut Ui<'_>, account: &Account, narrow: bool) {
     let theme = ui.theme();
-    ui.column().w_fill().px(40).py(10).gap(8).bg_surface().rounded_md().children(|ui| {
-        if narrow {
-            ui.row().gap(8).items_center().children(|ui| seller(ui, account));
-            ui.text(stats_text(account)).text_sm().muted().w_fill();
-        }
+    ui.column().w_fill().pl(44).pr(12).pb(12).gap(8).children(|ui| {
+        ui.flow().w_fill().gap(12).items_center().children(|ui| {
+            if narrow {
+                seller(ui, account);
+            }
+            ui.text(stats_text(account)).text_sm().muted();
+        });
         for job in Job::ALL {
             let error = &account.job(job).error;
             if !error.is_empty() {
@@ -570,20 +588,18 @@ fn loose_row(
     act: &mut Option<Act>,
 ) {
     let (tag, hint) = loose_hint(token, &cx.data.rows, accounts);
-    ui.row().w_fill().px(8).py(8).gap(8).items_center().children(|ui| {
+    ui.row().w_fill().h(ROW).px(12).gap(8).items_center().children(|ui| {
         ui.column().w(24).children(|_| {});
         let name = [&token.nickname, &token.user_id].into_iter().find(|name| !name.is_empty());
-        ui.text(name.map_or("（无昵称）", String::as_str)).truncate().w(widths.name);
-        if !widths.narrow {
-            ui.text("UU Token").muted().w(UU_WIDTH);
-        }
-        ui.row().w(widths.online).children(|ui| badge(ui, tag, Tone::Plain, ""));
-        ui.text(hint).text_sm().muted().w_fill();
-        ui.row().w(widths.actions).children(|ui| {
-            if ui.button("删除 Token").icon(IconName::Trash).small().outline().clicked() {
-                *act = Some(Act::RemoveToken(token.id.clone()));
-            }
+        ui.column().w(if widths.narrow { 110 } else { 170 }).children(|ui| {
+            ui.text(name.map_or("（无昵称）", String::as_str)).truncate();
+            ui.text("悠悠 Token").text_sm().muted();
         });
+        ui.row().w(80).children(|ui| badge(ui, tag, Tone::Plain, ""));
+        ui.text(&hint).text_sm().muted().truncate().w_fill().tooltip(&hint);
+        if icon_button(ui, IconName::Trash, "删除 Token", true) {
+            *act = Some(Act::RemoveToken(token.id.clone()));
+        }
     });
 }
 

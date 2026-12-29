@@ -106,6 +106,11 @@ impl AccountsPage {
         self.table.picked.iter().map(String::as_str).collect()
     }
 
+    /// 回到账户列表。
+    pub fn home(&mut self) {
+        self.view = View::Accounts;
+    }
+
     #[cfg(test)]
     pub fn open_account(&mut self, key: &str, log: bool) {
         self.view = View::Account(key.to_owned());

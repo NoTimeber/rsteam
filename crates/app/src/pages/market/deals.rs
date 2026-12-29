@@ -43,6 +43,11 @@ impl DealsTab {
     }
 
     #[cfg(test)]
+    pub fn reading(&self) -> bool {
+        self.loading
+    }
+
+    #[cfg(test)]
     pub fn put_sample(&mut self, account: &str) {
         account.clone_into(&mut self.account);
         let kinds = [DealKind::Sold, DealKind::Bought, DealKind::Listed, DealKind::Cancelled, DealKind::Other];
@@ -69,11 +74,15 @@ impl DealsTab {
 
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>) {
         if tools.seat(&self.account).is_none() {
-            let account = tools.seats.first().map(|seat| seat.key.clone()).unwrap_or_default();
-            *self = Self { account, kind: self.kind, ..Self::default() };
+            // 不替用户选
+            *self = Self { kind: self.kind, ..Self::default() };
         }
-        let Some(seat) = tools.seat(&self.account).cloned() else { return };
-        if self.found.is_none() && !self.loading && self.error.is_empty() {
+        let seat = tools.seat(&self.account).cloned();
+        if let Some(seat) = &seat
+            && self.found.is_none()
+            && !self.loading
+            && self.error.is_empty()
+        {
             self.load(cx, &seat.name);
         }
         panel(
@@ -82,7 +91,11 @@ impl DealsTab {
             self,
             |_, _| {},
             |ui, this| {
-                this.toolbar(ui, cx, tools, &seat.name);
+                this.toolbar(ui, cx, tools, seat.as_ref().map_or("", |seat| &seat.name));
+                let Some(seat) = &seat else {
+                    ui.text("先选一个账号，选好后读取它的成交记录").muted();
+                    return;
+                };
                 if !this.error.is_empty() {
                     ui.alert(format_args!("成交记录没读到：{}", this.error)).danger();
                 }
@@ -98,11 +111,12 @@ impl DealsTab {
         let options: Vec<(String, String)> = tools.seats.iter().map(|seat| (seat.key.clone(), seat.label())).collect();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             let mut key = self.account.clone();
-            if ui.combobox(&mut key, &options).w(260).changed() && key != self.account {
+            if ui.combobox(&mut key, &options).placeholder("选择账号").w(260).changed() && key != self.account {
                 *self = Self { account: key, kind: self.kind, ..Self::default() };
             }
             ui.select(&mut self.kind, &KINDS).w(120);
-            if ui.button("刷新").outline().loading(self.loading).clicked() && !self.loading {
+            let refresh = ui.button("刷新").outline().loading(self.loading).disabled(name.is_empty());
+            if refresh.clicked() && !self.loading {
                 self.load(cx, name);
             }
             ui.spacer();
@@ -140,6 +154,7 @@ impl DealsTab {
             TableColumn::new("").w(40),
             TableColumn::new("物品").w_fill(),
             TableColumn::new("价格").w(104).align(Align::End),
+            TableColumn::new("").w(4),
             TableColumn::new("对方").w(150),
         ];
         let height = table_height(deals.len());
@@ -158,6 +173,7 @@ impl DealsTab {
             line.cell(|ui| thumb(ui, tools.icons, &deal.goods.icon));
             line.text(if deal.goods.name.is_empty() { "—" } else { &deal.goods.name }).truncate();
             line.text(maybe_price(deal.price, if deal.currency > 0 { deal.currency } else { wallet }));
+            line.text("");
             line.text(if deal.partner.is_empty() { "—" } else { &deal.partner }).muted().truncate();
         });
     }

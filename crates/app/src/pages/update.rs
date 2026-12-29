@@ -1,5 +1,6 @@
 //! 软件更新:侧边栏的提示、更新窗口、「运行设置」里的一栏。点了更新才下载。
 
+use crate::pages::setting;
 use std::time::Duration;
 
 use cpui::{IconName, Ui};
@@ -196,44 +197,46 @@ impl Updates {
     }
 
     pub fn settings(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        ui.card().children(|ui| {
-            ui.heading("软件更新");
-            let text = match &self.found {
-                Some(found) => format!("现在是 v{}，有新版本 {}", env!("CARGO_PKG_VERSION"), found.version),
-                None if self.latest => format!("现在是 v{}，已经是最新版本", env!("CARGO_PKG_VERSION")),
-                None => format!("现在是 v{}", env!("CARGO_PKG_VERSION")),
-            };
-            ui.text(text);
-            ui.text("打开软件时会去 GitHub 看一次有没有新版本，点了更新才下载。").muted();
-            let mut routes = vec![(String::new(), "跟随系统代理".to_owned())];
-            routes.extend(cx.data.proxies.proxies.iter().filter(|proxy| proxy.enabled).map(|proxy| {
-                let notes = if proxy.notes.is_empty() { String::new() } else { format!("（{}）", proxy.notes) };
-                (proxy.id.clone(), format!("{}{notes}", proxy.address()))
-            }));
-            let mut route = cx.core.update_proxy();
-            if !routes.iter().any(|(id, _)| *id == route) {
-                route.clear();
+        let state = match &self.found {
+            Some(found) => format!("现在是 v{}，有新版本 {}", env!("CARGO_PKG_VERSION"), found.version),
+            None if self.latest => format!("现在是 v{}，已经是最新版本", env!("CARGO_PKG_VERSION")),
+            None => format!("现在是 v{}", env!("CARGO_PKG_VERSION")),
+        };
+        let about = format!("{state}。打开软件时会去 GitHub 看一次，点了更新才下载。");
+        setting(ui, "软件更新", &about, |ui| {
+            let checking = self.stage == Stage::Checking;
+            let button = ui.button("检查更新").icon(IconName::Refresh).outline().loading(checking);
+            if button.disabled(!matches!(self.stage, Stage::Idle | Stage::Checking)).clicked() {
+                self.check(cx);
             }
-            ui.field("连 GitHub 用的代理").description("连不上或太慢时，可以换成代理管理里的一个。").children(|ui| {
-                if ui.select(&mut route, &routes).w(320).changed()
+            if self.found.is_some() && ui.button("查看新版本").primary().clicked() {
+                ui.open_dialog(DIALOG);
+            }
+        });
+        if !self.error.is_empty() {
+            ui.column().w_fill().px(16).pb(12).children(|ui| drop(ui.alert(&self.error).danger()));
+        }
+        ui.separator();
+        let mut routes = vec![(String::new(), "跟随系统代理".to_owned())];
+        routes.extend(cx.data.proxies.proxies.iter().filter(|proxy| proxy.enabled).map(|proxy| {
+            let notes = if proxy.notes.is_empty() { String::new() } else { format!("（{}）", proxy.notes) };
+            (proxy.id.clone(), format!("{}{notes}", proxy.address()))
+        }));
+        let mut route = cx.core.update_proxy();
+        if !routes.iter().any(|(id, _)| *id == route) {
+            route.clear();
+        }
+        setting(
+            ui,
+            "连 GitHub 用的代理",
+            "连不上或太慢时，可以换成代理管理里的一个。",
+            |ui| {
+                if ui.select(&mut route, &routes).w(260).changed()
                     && let Err(error) = cx.core.set_update_proxy(&route)
                 {
                     cx.failed(ui, format!("没存上：{error}"));
                 }
-            });
-            if !self.error.is_empty() {
-                ui.alert(&self.error).danger();
-            }
-            ui.row().gap(8).children(|ui| {
-                let checking = self.stage == Stage::Checking;
-                let button = ui.button("检查更新").icon(IconName::Refresh).outline().loading(checking);
-                if button.disabled(!matches!(self.stage, Stage::Idle | Stage::Checking)).clicked() {
-                    self.check(cx);
-                }
-                if self.found.is_some() && ui.button("查看新版本").primary().clicked() {
-                    ui.open_dialog(DIALOG);
-                }
-            });
-        });
+            },
+        );
     }
 }

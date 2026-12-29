@@ -1,5 +1,6 @@
 //! 购物车:每个账号一份,按余额封顶。提交前要确认。
 
+use crate::pages::log_in_first;
 use std::collections::{BTreeMap, HashSet};
 
 use cpui::Ui;
@@ -157,6 +158,9 @@ impl CartPanel {
             }
         });
 
+        if seats.is_empty() {
+            return log_in_first(ui, cx);
+        }
         let choices = seats.iter().map(|seat| Choice {
             key: seat.key.clone(),
             name: seat.name.clone(),
@@ -167,13 +171,8 @@ impl CartPanel {
         let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
             ui.text("购买账户").text_sm().muted();
-            let hint = if seats.is_empty() {
-                "没有在线账户，先到「账户管理」登录"
-            } else {
-                "请选择在线账户"
-            };
-            self.picker.show(ui, cx, selected, &choices, hint);
-            if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
+            self.picker.show(ui, cx, selected, &choices, "请选择在线账户");
+            if ui.button("全选").small().ghost().clicked() {
                 *selected = seats.iter().map(|seat| seat.key.clone()).collect();
             }
             if ui.button("清空选择").small().ghost().disabled(selected.is_empty()).clicked() {

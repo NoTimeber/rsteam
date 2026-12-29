@@ -74,14 +74,15 @@ fn badge_field(ui: &mut Ui<'_>, label: &str, on: bool, [yes, no]: [&str; 2]) {
     });
 }
 
-fn card(ui: &mut Ui<'_>, icon: IconName, title: &str, fields: impl FnOnce(&mut Ui<'_>)) {
-    ui.column().w_fill().p(16).gap(12).bg_surface().bordered().rounded_lg().children(|ui| {
+/// `least` 是一项至少多宽。
+fn card(ui: &mut Ui<'_>, icon: IconName, title: &str, least: f32, fields: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w_fill().p(14).gap(10).bg_surface().bordered().rounded_lg().children(|ui| {
         ui.row().gap(8).items_center().children(|ui| {
             let color = ui.theme().accent;
             ui.icon(icon).text_color(color);
             ui.text(title).font_semibold();
         });
-        ui.grid(200.0).gap(14).children(fields);
+        ui.grid(least).gap(10).children(fields);
     });
 }
 
@@ -121,21 +122,24 @@ impl DetailView {
         let inventory = self.inventory.get(key).copied();
         ui.scroll().fill().gap(12).children(|ui| {
             profile(ui, cx, row, detail);
-            card(ui, IconName::Wallet, "钱包", |ui| {
-                let balance = row.balance.map(|balance| money::format(balance, row.currency));
-                text_field(ui, "余额", balance.as_deref().unwrap_or("没有钱包"));
-                text_field(ui, "货币", row.currency.map_or("", money::iso));
-            });
             session(ui, cx, row, detail);
-            guard(ui, row, act);
-            card(ui, IconName::Play, "游戏协调器", |ui| {
-                let on = |game| cx.gc(key) == Gc::On(game);
-                badge_field(ui, "CS2 GC", on(Game::Cs2), ["已连接", "未连接"]);
-                badge_field(ui, "TF2 GC", on(Game::Tf2), ["已连接", "未连接"]);
-                text_field(ui, "库存", inventory.map(|count| format!("{count} 件")).unwrap_or_default());
+            // 都只有两三项,并排放
+            ui.row().w_fill().gap(12).items_stretch().children(|ui| {
+                card(ui, IconName::Wallet, "钱包", 100.0, |ui| {
+                    let balance = row.balance.map(|balance| money::format(balance, row.currency));
+                    text_field(ui, "余额", balance.as_deref().unwrap_or("没有钱包"));
+                    text_field(ui, "货币", row.currency.map_or("", money::iso));
+                });
+                card(ui, IconName::Play, "游戏协调器", 100.0, |ui| {
+                    let on = |game| cx.gc(key) == Gc::On(game);
+                    badge_field(ui, "CS2 GC", on(Game::Cs2), ["已连接", "未连接"]);
+                    badge_field(ui, "TF2 GC", on(Game::Tf2), ["已连接", "未连接"]);
+                    text_field(ui, "库存", inventory.map(|count| format!("{count} 件")).unwrap_or_default());
+                });
             });
+            guard(ui, row, act);
             // 最后一张卡片别被运行日志的按钮盖住
-            ui.row().h(40).children(|_| {});
+            ui.row().h(48).children(|_| {});
         });
         // 相对时间会走
         ui.request_repaint_after(Duration::from_secs(30));
@@ -143,7 +147,7 @@ impl DetailView {
 }
 
 fn profile(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, detail: &Detail) {
-    card(ui, IconName::User, "个人资料", |ui| {
+    card(ui, IconName::User, "个人资料", 170.0, |ui| {
         text_field(ui, "昵称", &detail.persona);
         field(ui, "Steam64 ID", |ui| {
             if row.steam_id.is_empty() {
@@ -164,7 +168,7 @@ fn profile(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, detail: &Detail) {
 fn session(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, detail: &Detail) {
     let status = cx.status(&row.key);
     let online = *status == Status::Online;
-    card(ui, IconName::Wifi, "会话", |ui| {
+    card(ui, IconName::Wifi, "会话", 170.0, |ui| {
         field(ui, "实时状态", |ui| status_badge(ui, status));
         badge_field(ui, "refreshToken", detail.has_refresh_token, ["已保存", "没有"]);
         time_field(ui, "令牌过期时间", detail.token_expires);
@@ -182,12 +186,13 @@ fn session(ui: &mut Ui<'_>, cx: &Cx<'_>, row: &Row, detail: &Detail) {
         text_field(ui, "机器名称", steam::session::DEVICE_NAME);
         let proxy = proxy_view(cx, row);
         field(ui, "代理", |ui| drop(ui.text(&proxy.label).tooltip(&proxy.tip)));
-        text_field(ui, "User-Agent", steam::web::USER_AGENT);
+        let agent = steam::web::USER_AGENT;
+        field(ui, "User-Agent", |ui| drop(ui.text(agent).truncate().w_fill().tooltip(agent)));
     });
 }
 
 fn guard(ui: &mut Ui<'_>, row: &Row, act: &mut Option<Act>) {
-    card(ui, IconName::ShieldCheck, "Steam Guard", |ui| {
+    card(ui, IconName::ShieldCheck, "Steam Guard", 170.0, |ui| {
         let guard = if row.has_mafile {
             "手机令牌（有 maFile）"
         } else if row.shared_secret.is_empty() {

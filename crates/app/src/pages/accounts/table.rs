@@ -1,5 +1,6 @@
 //! 账户列表:统计、搜索、筛选、列设置、按序号勾选、表格。
 
+use crate::pages::hug;
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -104,7 +105,7 @@ impl Column {
             Self::Status => ("会话", true, Align::Start),
             Self::Gc => ("GC", false, Align::Start),
             Self::Code => ("验证码", false, Align::Start),
-            Self::Balance => ("钱包", true, Align::End),
+            Self::Balance => ("钱包", true, Align::Start),
             Self::Country => ("国家", false, Align::Start),
             Self::Proxy => ("代理", false, Align::Start),
             Self::SteamId => ("SteamID", false, Align::Start),
@@ -555,51 +556,53 @@ impl AccountTable {
         let mut codes_shown = false;
         let mut group = None;
         let picked = &mut self.picked;
-        ui.table(&heads, rows.len()).row_height(40).h_fill().selection(&mut highlighted).sort(&mut sort).show(
-            |line, index| {
-                let row = rows[index];
-                let status = cx.status(&row.key);
-                for column in &shown {
-                    match column {
-                        Column::Check => line.cell(|ui| tick(ui, picked, &row.key, "")),
-                        Column::Seq => drop(line.text(format_args!("{:02}", index + 1)).mono().muted()),
-                        Column::Name => line.cell(|ui| {
-                            let open = pressable(ui, "查看账户详情和登录日志", |ui| {
-                                ui.text(&row.name).font_medium().truncate();
-                            });
-                            if open.clicked() {
-                                *act = Some(Act::Go(View::Account(row.key.clone())));
-                            }
-                        }),
-                        Column::Group => line.cell(|ui| {
-                            let name = cx.group_name(&row.group_id);
-                            if name.is_empty() {
-                                ui.text("—").muted();
-                                return;
-                            }
-                            let tip = format!("按「{name}」筛选账户");
-                            if pressable(ui, tip, |ui| drop(ui.badge(name))).clicked() {
-                                group = Some(row.group_id.clone());
-                            }
-                        }),
-                        Column::Guard => line.cell(|ui| guard_cell(ui, row)),
-                        Column::Status => line.cell(|ui| status_badge(ui, status)),
-                        Column::Gc => line.cell(|ui| gc_cell(ui, cx, row, act)),
-                        Column::Code => codes_shown |= line.cell(|ui| code_cell(ui, row, act)),
-                        Column::Balance => match row.balance {
-                            Some(balance) => drop(line.text(money::format(balance, row.currency))),
-                            None => drop(line.text("—").muted()),
-                        },
-                        Column::Country if row.country.is_empty() => drop(line.text("—").muted()),
-                        Column::Country => drop(line.text(&row.country)),
-                        Column::Proxy => line.cell(|ui| proxy_cell(ui, cx, row, act)),
-                        Column::SteamId if row.steam_id.is_empty() => drop(line.text("—").muted()),
-                        Column::SteamId => drop(line.text(&row.steam_id).mono().text_sm()),
-                        Column::Actions => line.cell(|ui| row_buttons(ui, cx, row, status, act)),
+        hug(ui, rows.len(), 40.0, |ui| {
+            ui.table(&heads, rows.len()).row_height(40).h_fill().selection(&mut highlighted).sort(&mut sort).show(
+                |line, index| {
+                    let row = rows[index];
+                    let status = cx.status(&row.key);
+                    for column in &shown {
+                        match column {
+                            Column::Check => line.cell(|ui| tick(ui, picked, &row.key, "")),
+                            Column::Seq => drop(line.text(format_args!("{:02}", index + 1)).mono().muted()),
+                            Column::Name => line.cell(|ui| {
+                                let open = pressable(ui, "查看账户详情和登录日志", |ui| {
+                                    ui.text(&row.name).font_medium().truncate();
+                                });
+                                if open.clicked() {
+                                    *act = Some(Act::Go(View::Account(row.key.clone())));
+                                }
+                            }),
+                            Column::Group => line.cell(|ui| {
+                                let name = cx.group_name(&row.group_id);
+                                if name.is_empty() {
+                                    ui.text("—").muted();
+                                    return;
+                                }
+                                let tip = format!("按「{name}」筛选账户");
+                                if pressable(ui, tip, |ui| drop(ui.badge(name))).clicked() {
+                                    group = Some(row.group_id.clone());
+                                }
+                            }),
+                            Column::Guard => line.cell(|ui| guard_cell(ui, row)),
+                            Column::Status => line.cell(|ui| status_badge(ui, status)),
+                            Column::Gc => line.cell(|ui| gc_cell(ui, cx, row, act)),
+                            Column::Code => codes_shown |= line.cell(|ui| code_cell(ui, row, act)),
+                            Column::Balance => match row.balance {
+                                Some(balance) => drop(line.text(money::format(balance, row.currency))),
+                                None => drop(line.text("—").muted()),
+                            },
+                            Column::Country if row.country.is_empty() => drop(line.text("—").muted()),
+                            Column::Country => drop(line.text(&row.country)),
+                            Column::Proxy => line.cell(|ui| proxy_cell(ui, cx, row, act)),
+                            Column::SteamId if row.steam_id.is_empty() => drop(line.text("—").muted()),
+                            Column::SteamId => drop(line.text(&row.steam_id).mono().text_sm()),
+                            Column::Actions => line.cell(|ui| row_buttons(ui, cx, row, status, act)),
+                        }
                     }
-                }
-            },
-        );
+                },
+            )
+        });
         if highlighted.len() == rows.len() && rows.len() > 1 {
             // Ctrl+A
             picked.extend(ids.iter().map(|id| (*id).to_owned()));

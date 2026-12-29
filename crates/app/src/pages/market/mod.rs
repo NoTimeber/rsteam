@@ -10,6 +10,7 @@ mod pending;
 mod quotes;
 mod sell;
 
+use crate::pages::{LOG_ROOM, nobody_online};
 use cpui::{IconName, Ui};
 
 use super::Cx;
@@ -214,12 +215,12 @@ impl MarketPage {
             ui.tabs(tab, &TABS).line();
             if tools.seats.is_empty() {
                 let text = "先到「账户管理」登录账号，再回来。";
-                ui.empty("没有在线的账号").icon(IconName::User).description(text).children(|_| {});
+                nobody_online(ui, cx, IconName::User, text);
                 return;
             }
             ui.key(*tab as usize, |ui| {
                 // 下面留出运行日志按钮的位置
-                ui.scroll().fill().pb(56).gap(14).children(|ui| match tab {
+                ui.scroll().fill().pb(LOG_ROOM).gap(14).children(|ui| match tab {
                     Tab::Buy => buy.show(ui, cx, &mut tools),
                     Tab::Sell => sell.show(ui, cx, &mut tools),
                     Tab::Listings => listings.show(ui, cx, &mut tools),
@@ -235,6 +236,14 @@ impl MarketPage {
     /// 求购里选了哪件商品
     pub fn product(&self) -> Option<&str> {
         self.buy.product()
+    }
+
+    pub fn open_tab(&mut self, tab: usize) {
+        self.tab = TABS[tab].0;
+    }
+
+    pub fn reading(&self) -> bool {
+        self.sell.reading() || self.listings.reading() || self.deals.reading()
     }
 
     pub fn pick(&mut self, keys: &[String]) {

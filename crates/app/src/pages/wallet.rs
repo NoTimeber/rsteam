@@ -1,6 +1,7 @@
 //! 充值码兑换:左边账户(账号----密码,可导入 maFile),右边充值码,按行 1:1 对应;下面是逐条结果。布局照网页版。
 //! 输入框里的密码只在内存里,不存。运行日志里不写完整的充值码。
 
+use crate::pages::LOG_ROOM;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
@@ -273,7 +274,7 @@ impl WalletPage {
             self.accounts = merge(&self.accounts, &fresh);
         }
         let parsed = parse(&self.accounts, &self.codes);
-        ui.scroll().fill().px(24).pt(24).pb(56).gap(14).children(|ui| {
+        ui.scroll().fill().px(24).pt(24).pb(LOG_ROOM).gap(14).children(|ui| {
             self.head(ui, cx, parsed);
             if !self.problem.is_empty() && ui.alert(&self.problem).title("没有开始兑换").danger().closable().closed()
             {
@@ -297,27 +298,9 @@ impl WalletPage {
     fn head(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, parsed: Parsed) {
         let running = self.running();
         let [good, bad, _] = self.tally();
+        let mut go = false;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.column().gap(4).children(|ui| {
-                ui.title("充值码兑换");
-                ui.row().gap(16).children(|ui| {
-                    let wrong = match parsed.issues.len() {
-                        0 => String::new(),
-                        count => format!("（错位 {count}）"),
-                    };
-                    let counts = [
-                        ("账户", parsed.accounts.to_string()),
-                        ("充值码", parsed.codes.to_string()),
-                        ("配对", format!("{}{wrong}", parsed.pairs.len())),
-                        ("成功", good.to_string()),
-                        ("失败", bad.to_string()),
-                        ("待核实", self.holds.len().to_string()),
-                    ];
-                    for (label, count) in counts {
-                        ui.text(format_args!("{label}：{count}")).text_sm().muted();
-                    }
-                });
-            });
+            ui.title("充值码兑换");
             ui.spacer();
             ui.text("线程").text_sm().muted();
             let threads = ui.select(&mut self.threads, &THREADS).small().w(64).disabled(running);
@@ -329,9 +312,30 @@ impl WalletPage {
                 self.retry(cx);
             }
             if ui.button("开始兑换").primary().loading(running).clicked() && !running {
-                self.start(cx, parsed);
+                go = true;
             }
         });
+        let wrong = match parsed.issues.len() {
+            0 => String::new(),
+            count => format!("（错位 {count}）"),
+        };
+        let counts = [
+            ("账户", parsed.accounts.to_string()),
+            ("充值码", parsed.codes.to_string()),
+            ("配对", format!("{}{wrong}", parsed.pairs.len())),
+            ("成功", good.to_string()),
+            ("失败", bad.to_string()),
+            ("待核实", self.holds.len().to_string()),
+        ];
+        // 窄窗口放不下就换行
+        ui.flow().w_fill().gap(16).children(|ui| {
+            for (label, count) in counts {
+                ui.text(format_args!("{label}：{count}")).text_sm().muted();
+            }
+        });
+        if go {
+            self.start(cx, parsed);
+        }
     }
 
     fn account_box(&mut self, ui: &mut Ui<'_>) {

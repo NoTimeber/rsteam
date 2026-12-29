@@ -7,6 +7,7 @@ mod preview;
 mod shelf;
 mod thumbs;
 
+use crate::pages::LOG_ROOM;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -398,7 +399,7 @@ impl ProfilePage {
             return;
         }
         // 右下角留给运行日志的按钮
-        ui.scroll().fill().gap(12).pb(48).children(|ui| {
+        ui.scroll().fill().gap(12).pb(LOG_ROOM - 24.0).children(|ui| {
             for field in [NAME, AVATAR, SUMMARY, COUNTRY] {
                 self.field_card(ui, cx, field);
             }
