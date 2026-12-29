@@ -6,6 +6,8 @@ use chrono::{DateTime, Local};
 use cpui::{IconName, Key, Place, Rect, ToastPosition, Ui};
 
 const CAPACITY: usize = 500;
+/// 多出这么多才一起丢掉旧的。一丢选中就没了,不能每来一条就丢一次。
+const SPARE: usize = 100;
 const LAUNCHER: f32 = 44.0;
 const MARGIN: f32 = 20.0;
 const PANEL: (f32, f32) = (440.0, 520.0);
@@ -24,9 +26,17 @@ pub struct Line {
     pub text: String,
 }
 
+impl Line {
+    fn shown(&self) -> String {
+        format!("[{}] {}", self.at.format("%H:%M:%S"), self.text)
+    }
+}
+
 #[derive(Default)]
 pub struct Log {
     lines: VecDeque<Line>,
+    /// 丢掉过几次旧的。换了就是另一段文字,免得选中的位置对到别的字上
+    cut: usize,
     open: bool,
     unread: usize,
     /// 没看过的里面有没有错误
@@ -37,8 +47,9 @@ pub struct Log {
 
 impl Log {
     pub fn push(&mut self, level: Level, text: impl Into<String>) {
-        if self.lines.len() == CAPACITY {
-            self.lines.pop_front();
+        if self.lines.len() == CAPACITY + SPARE {
+            self.lines.drain(..=SPARE);
+            self.cut += 1;
         }
         self.lines.push_back(Line { at: Local::now(), level, text: text.into() });
         self.changed = true;
@@ -55,6 +66,12 @@ impl Log {
 
     fn clear(&mut self) {
         self.lines.clear();
+        self.cut += 1;
+    }
+
+    /// 全部日志,一条一行,和面板上看到的一样。
+    fn all(&self) -> String {
+        self.lines.iter().map(Line::shown).collect::<Vec<_>>().join("\n")
     }
 
     pub fn toggle(&mut self) {
@@ -133,6 +150,11 @@ impl Log {
                 ui.row().w_fill().px(14).py(8).gap(4).items_center().children(|ui| {
                     ui.text("实时运行日志").font_semibold();
                     ui.spacer();
+                    if !self.lines.is_empty() && ui.button("复制全部").icon(IconName::Copy).small().ghost().clicked()
+                    {
+                        ui.copy_text(self.all());
+                        ui.toast(format_args!("已复制 {} 条日志", self.lines.len())).success();
+                    }
                     if ui.button("清空").small().ghost().clicked() {
                         self.clear();
                     }
@@ -150,18 +172,25 @@ impl Log {
                 }
                 let theme = ui.theme();
                 let area = ui.scroll().fill().px(14).py(10).gap(4).stick_to_end().children_with_response(|ui| {
-                    for line in &self.lines {
-                        let color = match line.level {
-                            Level::Info => theme.foreground,
-                            Level::Success => theme.success,
-                            Level::Warn => theme.warning,
-                            Level::Error => theme.danger,
-                        };
-                        ui.text(format_args!("[{}] {}", line.at.format("%H:%M:%S"), line.text))
-                            .text_size(12)
-                            .mono()
-                            .text_color(color);
-                    }
+                    // 整个是一段文字,才能一次选中好几条
+                    ui.key(self.cut, |ui| {
+                        ui.rich_text::<()>(|t| {
+                            for (i, line) in self.lines.iter().enumerate() {
+                                let color = match line.level {
+                                    Level::Info => theme.foreground,
+                                    Level::Success => theme.success,
+                                    Level::Warn => theme.warning,
+                                    Level::Error => theme.danger,
+                                };
+                                let start = if i == 0 { "" } else { "\n" };
+                                t.text(format_args!("{start}{}", line.shown())).mono().text_color(color);
+                            }
+                        })
+                        .text_size(12)
+                        .line_height(20)
+                        .w_fill()
+                        .selectable();
+                    });
                 });
                 let area = area.1;
                 if !ui.is_scrolled_to_end(&area) {
@@ -187,11 +216,13 @@ mod tests {
     #[test]
     fn keeps_only_recent_lines() {
         let mut log = Log::default();
-        for i in 0..CAPACITY + 3 {
+        for i in 0..CAPACITY + SPARE {
             log.push(Level::Info, i.to_string());
         }
-        assert_eq!(log.lines.len(), CAPACITY);
-        assert_eq!(log.lines[0].text, "3");
+        assert_eq!((log.lines.len(), log.cut), (CAPACITY + SPARE, 0));
+        log.push(Level::Info, "new");
+        assert_eq!((log.lines.len(), log.cut), (CAPACITY, 1));
+        assert_eq!(log.lines[0].text, (SPARE + 1).to_string());
     }
 
     #[test]

@@ -247,7 +247,7 @@ fn logs(ui: &mut Ui<'_>, cx: &Cx<'_>, name: &str) {
                             Level::Warn => drop(ui.badge("警告").warning()),
                             Level::Error => drop(ui.badge("错误").danger()),
                         });
-                        ui.text(text).w_fill();
+                        ui.text(text).w_fill().selectable();
                     });
                 }
             });

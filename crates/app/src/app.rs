@@ -1479,6 +1479,57 @@ mod tests {
         assert!(!log.iter().any(|text| text.contains("AAAAA") || text.contains("DDDDD")));
     }
 
+    /// 日志能拖着选中好几条复制,也能一次复制全部。
+    #[test]
+    fn log_can_be_copied() {
+        let mut app = ToolApp::new(Store::in_memory());
+        for (level, text) in [
+            (Level::Info, "CS2 内购任务已创建：1 个账号，1 件商品"),
+            (Level::Error, "demo_user01：CS2 内购失败：GC 不接受订单 result=2（country=MX currency=19 cost=1979）"),
+            (Level::Error, "CS2 内购任务失败：成功 0，失败 1"),
+        ] {
+            app.log.push(level, text);
+        }
+        app.log.toggle();
+        let mut window = Window::new(app, theme::themes().0);
+        window.shot("log-open");
+        let (left, top) = (SIZE.0 - 20.0 - 440.0, SIZE.1 - 20.0 - 44.0 - 12.0 - 520.0);
+        // 从第一行中间拖到最后一行
+        let mut frame = |at: (f32, f32), pressed: bool, down: bool, released: bool| {
+            let input = &mut window.context.input;
+            (input.pointer, input.pressed, input.down, input.released) = (Some(at), pressed, down, released);
+            window.context.frame(&mut window.target, &mut window.app);
+        };
+        let (from, to) = ((left + 120.0, top + 66.0), (left + 420.0, top + 66.0 + 80.0));
+        frame(from, false, false, false);
+        frame(from, true, true, false);
+        frame(to, false, true, false);
+        frame(to, false, true, false);
+        frame(to, false, false, true);
+        window.context.input.keys.push(cpui::Key::Copy);
+        let copied = window.context.frame(&mut window.target, &mut window.app).clipboard.unwrap_or_default();
+        window.settle();
+        window.shot("log-selected");
+        assert!(copied.contains("result=2（country=MX currency=19 cost=1979）\n["), "{copied}");
+        assert!(copied.ends_with("失败 1") && !copied.starts_with('['), "{copied}");
+
+        // 「复制全部」
+        let all = (left + 310.0, top + 24.0);
+        let mut copied = None;
+        for (pressed, down, released) in
+            [(false, false, false), (true, true, false), (false, false, true), (false, false, false)]
+        {
+            let input = &mut window.context.input;
+            (input.pointer, input.pressed, input.down, input.released) = (Some(all), pressed, down, released);
+            copied = window.context.frame(&mut window.target, &mut window.app).clipboard.or(copied);
+        }
+        window.settle();
+        window.shot("log-copied");
+        let copied = copied.expect("没点到「复制全部」");
+        assert_eq!(copied.lines().count(), 4, "{copied}");
+        assert!(copied.starts_with('[') && copied.ends_with("失败 1"), "{copied}");
+    }
+
     /// 上次关软件前没核实的充值码,重开后还在,点了「我已核实」才没有。
     #[test]
     fn unsure_codes_survive_a_restart() {
