@@ -915,6 +915,63 @@ mod tests {
         assert!(editor != window.shot("group-add"));
     }
 
+    /// 点一行的任何地方打开分组;行里的按钮只做自己的事。
+    #[test]
+    fn group_rows_open_and_their_buttons_do_not() {
+        let (light, dark) = theme::themes();
+        for (name, theme, size) in [
+            ("light", light, SIZE),
+            ("dark", dark, SIZE),
+            ("small", light, (960.0, 640.0)),
+            ("wide", light, (1600.0, 760.0)),
+        ] {
+            let mut app = sample();
+            let store = app.core.store();
+            for (at, group) in ["小号", "交易专用", "空的分组"].into_iter().enumerate() {
+                let group = store.create_group(group).unwrap();
+                let names: Vec<String> = (0..4 - at * 2).map(|i| format!("demo_user{:02}", 5 + at * 4 + i)).collect();
+                store.assign_group(&names, &group.id).unwrap();
+            }
+            let mut config = store.proxies().unwrap();
+            let (main, last) = (app.data.groups[0].id.clone(), store.groups().unwrap()[3].id.clone());
+            config.link_account_group(&main, vec![config.groups[0].id.clone()]);
+            config.save_group("", "名字特别长特别长的一个代理组用来看看", "blue").unwrap();
+            config.link_account_group(&last, config.groups.iter().map(|group| group.id.clone()).collect());
+            store.set_proxies(&config).unwrap();
+            drop(store);
+            app.data = app.core.snapshot().unwrap();
+            let mut window = Window::sized(app, theme, size);
+            window.click(329.0, 110.0);
+            let list = window.shot(&format!("groups-{name}"));
+            if size != SIZE {
+                continue;
+            }
+            let names = |window: &Window| -> Vec<String> {
+                window.app.data.groups.iter().map(|group| group.name.clone()).collect()
+            };
+            // 下移第一个:还在列表页,顺序变了
+            window.click(1079.0, 296.0);
+            assert_eq!(names(&window), ["小号", "主号", "交易专用", "空的分组"]);
+            window.click(1055.0, 361.0);
+            assert_eq!(names(&window)[0], "主号");
+            window.click(700.0, 740.0);
+            assert!(list == window.shot("groups-back"), "还在列表页");
+            window.context.input.pointer = Some((600.0, 491.0));
+            window.settle();
+            assert!(list != window.shot(&format!("groups-hover-{name}")), "放上去有底色");
+            // 删除先问,没有打开分组
+            window.click(1127.0, 491.0);
+            window.shot(&format!("groups-remove-{name}"));
+            window.press(cpui::Key::Escape);
+            window.click(700.0, 740.0);
+            assert!(list == window.shot("groups-back"), "取消后还在列表页");
+            assert_eq!(names(&window).len(), 4);
+            // 点一行中间的空白打开
+            window.click(600.0, 296.0);
+            assert!(list != window.shot(&format!("groups-opened-{name}")));
+        }
+    }
+
     #[test]
     fn purchase_history_is_shown_as_it_arrives() {
         use steam::history::{Entry, Kind, Money};
@@ -978,7 +1035,7 @@ mod tests {
             let id = window.app.data.groups[0].id.clone();
             window.app.accounts.open_groups(Some(&id));
             window.settle();
-            aligned(&window, "align-group", left + 3, (418, 501));
+            aligned(&window, "align-group", left + 3, (320, 403));
             window.open("add-accounts");
             aligned(&window, "align-group-add", 515, (116, 200));
 

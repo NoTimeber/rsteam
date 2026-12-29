@@ -2,14 +2,24 @@
 
 use std::collections::BTreeSet;
 
-use cpui::{Align, IconName, Side, TableColumn, Ui};
+use cpui::{Container, CursorIcon, IconName, Side, Style, TableColumn, Ui};
 
 use super::{Act, View, found, status_badge};
-use crate::core::Row;
-use crate::pages::{Cx, TICK_INSET, footer, icon_button, pressable, tick};
+use crate::core::{Row, Status};
+use crate::pages::{Cx, TICK_INSET, footer, icon_button, tick};
 
 const ADD: &str = "add-accounts";
 const ALL: &str = "*";
+
+/// 分组列表的表头、每行多高,代理组和按钮两列的宽度
+const HEAD: f32 = 36.0;
+const GROUP_ROW: f32 = 64.0;
+const PROXIES: f32 = 220.0;
+const ACTIONS: f32 = 112.0;
+/// 关联的代理组最多列几个名字,再多只写数量
+const SHOWN: usize = 2;
+/// 卡片圆角里面那一圈
+const ROUND: f32 = 11.0;
 
 /// 「添加账户到…」窗口。
 #[derive(Default)]
@@ -90,7 +100,10 @@ impl Groups {
 
     pub fn list(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, act: &mut Option<Act>) {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(format_args!("共 {} 个分组", cx.data.groups.len())).muted();
+            let (groups, all) = (cx.data.groups.len(), cx.data.rows.len());
+            let grouped = cx.data.rows.iter().filter(|row| !cx.group_name(&row.group_id).is_empty()).count();
+            let left = all - grouped;
+            ui.text(format_args!("共 {groups} 个分组 · {grouped} 个账户已分组 · {left} 个未分组")).muted().truncate();
             ui.spacer();
             let search = ui.text_input(&mut self.search).placeholder("请输入关键词").icon(IconName::Search);
             search.clearable().small().w(240);
@@ -107,62 +120,25 @@ impl Groups {
             ui.empty(text).icon(IconName::Folder).children(|_| {});
             return;
         }
-        let columns = [
-            TableColumn::new("名称").w_fill(),
-            TableColumn::new("账户").w(80),
-            TableColumn::new("代理组").w(220),
-            TableColumn::new("顺序").w(72),
-            TableColumn::new("").w(72).align(Align::End),
-        ];
-        let last = cx.data.groups.len() - 1;
         let mut moved = None;
-        ui.table(&columns, shown.len()).row_height(40).h_fill().selected(&mut None).show(|line, index| {
-            let at = shown[index];
-            let group = &cx.data.groups[at];
-            line.cell(|ui| {
-                let open = pressable(ui, "编辑：改名、添加和移出账户", |ui| {
-                    ui.text(&group.name).font_medium().truncate();
+        // 分组不多,卡片有几行就多高;放不下时整块滚动
+        ui.scroll().w_fill().h_fill().children(|ui| {
+            ui.column().w_fill().bg_surface().bordered().rounded_lg().children(|ui| {
+                line(ui).h(HEAD).children(|ui| {
+                    ui.text("分组").text_sm().muted().w_fill();
+                    ui.text("代理组").text_sm().muted().w(PROXIES);
+                    ui.row().w(ACTIONS).justify_end().children(|ui| {
+                        ui.text("操作").text_sm().muted();
+                    });
                 });
-                if open.clicked() {
-                    *act = Some(Act::Go(View::Group(group.id.clone())));
+                let bottom = shown.last().copied();
+                for at in shown {
+                    ui.separator();
+                    ui.key(&cx.data.groups[at].id, |ui| {
+                        let place = Place { at, bottom: Some(at) == bottom, movable: search.is_empty() };
+                        group_row(ui, cx, &place, &mut moved, act);
+                    });
                 }
-            });
-            line.text(cx.data.rows.iter().filter(|row| row.group_id == group.id).count());
-            line.cell(|ui| {
-                let links = linked(cx, &group.id);
-                if links.is_empty() {
-                    ui.text("无").muted();
-                    return;
-                }
-                ui.row().gap(4).children(|ui| {
-                    for proxies in cx.data.proxies.groups.iter().filter(|proxies| links.contains(&proxies.id)) {
-                        ui.badge(&proxies.name);
-                    }
-                    if !gone(cx, &links).is_empty() {
-                        ui.badge("已删除").danger();
-                    }
-                });
-            });
-            line.cell(|ui| {
-                ui.row().gap(0).children(|ui| {
-                    if icon_button(ui, IconName::ArrowUp, "上移一位", at > 0 && search.is_empty()) {
-                        moved = Some((group.id.clone(), true));
-                    }
-                    if icon_button(ui, IconName::ArrowDown, "下移一位", at < last && search.is_empty()) {
-                        moved = Some((group.id.clone(), false));
-                    }
-                });
-            });
-            line.cell(|ui| {
-                ui.row().gap(0).children(|ui| {
-                    if icon_button(ui, IconName::Edit, "编辑：改名、添加和移出账户", true) {
-                        *act = Some(Act::Go(View::Group(group.id.clone())));
-                    }
-                    if icon_button(ui, IconName::Trash, "删除分组（组里的账户不删，变成未分组）", true)
-                    {
-                        *act = Some(Act::RemoveGroup(group.id.clone()));
-                    }
-                });
             });
         });
         // 右下角留给运行日志的按钮
@@ -173,46 +149,59 @@ impl Groups {
     }
 
     pub fn editor(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, id: &str, act: &mut Option<Act>) {
-        ui.column().w_fill().p(16).gap(8).bg_surface().bordered().rounded_lg().children(|ui| {
-            ui.text("分组详情").font_semibold();
-            ui.text("名称").text_sm();
-            let entered = ui.text_input(&mut self.name).max_length(20).w(320).submitted();
-            ui.text("代理组").text_sm();
-            if cx.data.proxies.groups.is_empty() {
-                ui.text("还没有代理组，到「代理管理」里建。").muted();
-            }
-            ui.flow().w_fill().gap(12).children(|ui| {
-                for group in &cx.data.proxies.groups {
-                    let count = cx.data.proxies.proxies.iter().filter(|proxy| proxy.group_ids.contains(&group.id));
-                    tick(ui, &mut self.links, &group.id, &format!("{}（{} 个代理）", group.name, count.count()));
+        ui.column().w_fill().p(16).gap(12).bg_surface().bordered().rounded_lg().children(|ui| {
+            let mut entered = false;
+            let buttons = ui.row().w_fill().gap(8).items_center();
+            let save = buttons.children(|ui| {
+                ui.text("分组详情").font_semibold();
+                ui.spacer();
+                if ui.button("返回").small().outline().clicked() {
+                    *act = Some(Act::Go(View::Groups));
                 }
+                let ready = self.ready(cx, id);
+                ui.button("保存").small().primary().disabled(!ready).clicked()
             });
-            let gone = gone(cx, &self.links);
-            for id in &gone {
-                tick(ui, &mut self.links, id, "已删除的代理组");
-            }
-            if !gone.is_empty() {
+            ui.row().w_fill().gap(24).items_start().children(|ui| {
+                ui.column().w(260).gap(6).children(|ui| {
+                    ui.text("名称").text_sm().muted();
+                    entered = ui.text_input(&mut self.name).max_length(20).w_fill().submitted();
+                });
+                ui.column().w_fill().gap(6).children(|ui| {
+                    ui.text("代理组").text_sm().muted();
+                    if cx.data.proxies.groups.is_empty() {
+                        ui.text("还没有代理组，到「代理管理」里建。").muted();
+                    }
+                    ui.flow().w_fill().py(6).gap(12).children(|ui| {
+                        for group in &cx.data.proxies.groups {
+                            let inside = |proxy: &&store::proxies::Proxy| proxy.group_ids.contains(&group.id);
+                            let count = cx.data.proxies.proxies.iter().filter(inside).count();
+                            tick(ui, &mut self.links, &group.id, &format!("{}（{count} 个代理）", group.name));
+                        }
+                        for id in &gone(cx, &self.links) {
+                            tick(ui, &mut self.links, id, "已删除的代理组");
+                        }
+                    });
+                });
+            });
+            if !gone(cx, &self.links).is_empty() {
                 ui.alert("关联的代理组已删除，没单独指定代理的成员会拒绝登录。请重新选，或取消勾选改用代理池。")
                     .warning();
             }
-            let help = "此分组中的账户会通过这些代理组登录，效果与在账户上绑定代理组相同。账户上单独绑定的代理或代理组\
-                        仍然生效，两套合在一起。留空则成员只用自己的绑定，没有就用代理池。代理组删了或空了会拒绝登录，\
-                        不会改用代理池。";
+            let help = "成员会通过勾选的代理组登录，和账户自己绑定的代理合在一起用。不勾就只用账户自己的，没有就用代理池。\
+                        代理组删了或空了会拒绝登录，不会改用代理池。";
             ui.text(help).text_sm().muted().w_fill();
-            ui.row().gap(8).children(|ui| {
-                let name = self.name.trim();
-                let changed = name != cx.group_name(id) || self.links != linked(cx, id);
-                let ready = !name.is_empty() && changed;
-                if (ui.button("保存").primary().disabled(!ready).clicked() || entered) && ready {
-                    self.save(ui, cx, id);
-                }
-                if ui.button("返回").outline().clicked() {
-                    *act = Some(Act::Go(View::Groups));
-                }
-            });
+            if (save || entered) && self.ready(cx, id) {
+                self.save(ui, cx, id);
+            }
         });
         self.members(ui, cx, id, act);
         self.add_sheet(ui, cx, id, act);
+    }
+
+    /// 有改动、能保存。
+    fn ready(&self, cx: &Cx<'_>, id: &str) -> bool {
+        let name = self.name.trim();
+        !name.is_empty() && (name != cx.group_name(id) || self.links != linked(cx, id))
     }
 
     fn save(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, id: &str) {
@@ -370,6 +359,91 @@ impl Groups {
                 }
             });
         });
+    }
+}
+
+fn line<'u, 'a>(ui: &'u mut Ui<'a>) -> Container<'u, 'a> {
+    ui.row().w_fill().px(16).gap(12).items_center()
+}
+
+/// 一行在列表的什么位置。
+struct Place {
+    at: usize,
+    /// 卡片最下面一行,底色跟着卡片的圆角
+    bottom: bool,
+    /// 没在搜索,能调顺序
+    movable: bool,
+}
+
+/// 分组列表的一行,点哪里都能打开。
+fn group_row(ui: &mut Ui<'_>, cx: &Cx<'_>, place: &Place, moved: &mut Option<(String, bool)>, act: &mut Option<Act>) {
+    let &Place { at, bottom, movable } = place;
+    let theme = ui.theme();
+    let group = &cx.data.groups[at];
+    let members = || cx.data.rows.iter().filter(|row| row.group_id == group.id);
+    let online = members().filter(|row| *cx.status(&row.key) == Status::Online).count();
+    let frame = line(ui).h(GROUP_ROW).hover(|style| {
+        let style = style.bg(theme.muted.alpha(0.4));
+        if bottom { style.rounded_b(ROUND) } else { style }
+    });
+    let (_, row) = frame.children_with_response(|ui| {
+        ui.row().w_fill().gap(12).items_center().children(|ui| {
+            let tile = ui.row().w(36).h(36).items_center().justify_center().rounded_md();
+            tile.bg(theme.accent.alpha(0.12)).children(|ui| {
+                ui.icon(IconName::Folder).size(18).text_color(theme.accent);
+            });
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text(&group.name).font_semibold().truncate();
+                let text = match members().count() {
+                    0 => "还没有账户".to_owned(),
+                    count => format!("{count} 个账户 · {online} 个在线"),
+                };
+                ui.text(text).text_sm().muted().truncate();
+            });
+        });
+        // 名字太长就截掉,不挤到按钮上
+        ui.container(Style::row().w(PROXIES).gap(4).items_center().overflow_hidden()).children(|ui| {
+            let links = linked(cx, &group.id);
+            if links.is_empty() {
+                ui.text("未关联").text_sm().muted();
+            }
+            if !gone(cx, &links).is_empty() {
+                ui.badge("已删除").danger();
+            }
+            let names = cx.data.proxies.groups.iter().filter(|proxies| links.contains(&proxies.id));
+            let names: Vec<&str> = names.map(|proxies| proxies.name.as_str()).collect();
+            if names.len() > SHOWN {
+                ui.badge(format_args!("{} 个代理组", names.len())).tooltip(names.join("、"));
+            } else {
+                for name in names {
+                    ui.badge(name).tooltip(name);
+                }
+            }
+        });
+        ui.row().w(ACTIONS).justify_end().children(|ui| {
+            // 只有一个分组时没有顺序可调
+            let last = cx.data.groups.len() - 1;
+            if last > 0 {
+                if icon_button(ui, IconName::ArrowUp, "上移一位", movable && at > 0) {
+                    *moved = Some((group.id.clone(), true));
+                }
+                if icon_button(ui, IconName::ArrowDown, "下移一位", movable && at < last) {
+                    *moved = Some((group.id.clone(), false));
+                }
+            }
+            if icon_button(ui, IconName::Edit, "编辑：改名、添加和移出账户", true) {
+                *act = Some(Act::Go(View::Group(group.id.clone())));
+            }
+            if icon_button(ui, IconName::Trash, "删除分组（组里的账户不删，变成未分组）", true) {
+                *act = Some(Act::RemoveGroup(group.id.clone()));
+            }
+        });
+    });
+    if row.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    if row.clicked() {
+        *act = Some(Act::Go(View::Group(group.id.clone())));
     }
 }
 
