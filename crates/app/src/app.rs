@@ -1167,6 +1167,13 @@ mod tests {
         let mut app = sample();
         app.page = Page::Inventory;
         let mut window = Window::new(app, theme::themes().0);
+        window.settle();
+        window.shot("inventory-unpicked");
+        assert_eq!(window.app.inventory.reading(), ("", false), "没选账号不能自己去读");
+        window.click(1000.0, 40.0);
+        window.shot("inventory-picking");
+        window.press(cpui::Key::Enter);
+        assert_eq!(window.app.inventory.reading(), ("demo_user01", true));
         window.shot("inventory-loading");
         // 测试里的账号没有真的登录,很快就会回来说不在线
         for _ in 0..100 {

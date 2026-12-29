@@ -125,12 +125,11 @@ impl InventoryPage {
         cx.core.load_inventory(name);
     }
 
-    /// 选中的账号不在线了,就换成第一个在线的。
+    /// 选中的账号不在线了就取消选择。不替用户选:一选就要连 GC 读库存。
     fn keep_selection(&mut self, cx: &mut Cx<'_>, online: &[(String, String)]) {
-        if online.iter().any(|(key, _)| *key == self.selected) {
-            return;
+        if !self.selected.is_empty() && !online.iter().any(|(key, _)| *key == self.selected) {
+            self.select(String::new(), cx);
         }
-        self.select(online.first().map(|(key, _)| key.clone()).unwrap_or_default(), cx);
     }
 
     fn select(&mut self, key: String, cx: &mut Cx<'_>) {
@@ -166,6 +165,11 @@ impl InventoryPage {
             if online.is_empty() {
                 let text = "先到「账户管理」登录账号，再回来看它的库存。";
                 ui.empty("没有在线的账号").icon(IconName::Package).description(text).children(|_| {});
+                return;
+            }
+            if self.selected.is_empty() {
+                let text = "在右上角选一个账号，选好后才会连接 CS2 GC 读取它的库存。";
+                ui.empty("还没选账号").icon(IconName::Package).description(text).children(|_| {});
                 return;
             }
             if !self.error.is_empty() {
@@ -212,6 +216,7 @@ impl InventoryPage {
                 self.select(key, cx);
             }
             let refresh = ui.button("刷新库存").icon(IconName::Refresh).outline().loading(self.loading);
+            let refresh = refresh.disabled(self.selected.is_empty());
             if refresh.clicked() && !self.loading {
                 self.load(cx, true);
             }
@@ -434,6 +439,12 @@ impl InventoryPage {
     pub fn set_view(&mut self, stacked: bool, list: bool) {
         self.view = Some(View { stacked, list, ..View::default() });
         self.filters.stacked = stacked;
+    }
+
+    /// 选中的账号,正在读吗
+    #[cfg(test)]
+    pub fn reading(&self) -> (&str, bool) {
+        (&self.selected, self.loading)
     }
 
     #[cfg(test)]
