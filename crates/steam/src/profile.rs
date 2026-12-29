@@ -148,6 +148,9 @@ impl Editor {
     pub async fn picture(&self, url: &str) -> Result<Vec<u8>, ProfileError> {
         let error = |error: reqwest::Error| failed(format!("头像没下载下来：{}", web::explain(&error)));
         let reply = self.client.get(url).send().await.map_err(error)?;
+        if reply.status() == StatusCode::TOO_MANY_REQUESTS {
+            return Err(ProfileError::RateLimited);
+        }
         if !reply.status().is_success() {
             return Err(failed(format!("头像没下载下来：HTTP {}", reply.status().as_u16())));
         }

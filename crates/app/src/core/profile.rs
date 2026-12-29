@@ -1,8 +1,7 @@
 //! 批量改 Steam 个人资料:读现在的样子、慢慢改、改之前存下原样好还原。
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -10,9 +9,10 @@ use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use cpui::{Bitmap, ClipboardImage};
 use steam::profile::{Editor, Place, Profile, ProfileError};
+use steam::transport::Proxy;
 use store::{ProfileBackup, account_key};
 use tokio::task::{JoinSet, spawn_blocking};
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
 use super::{Core, Event, Shared, art, home, online};
@@ -26,8 +26,15 @@ const THUMB: u32 = AVATAR;
 /// 还原列表里的原头像每个账号一张,一直留着,只画 36 个点,不用那么大
 const SAVED: u32 = 96;
 const FILE_MAX: u64 = 20 * 1024 * 1024;
-/// 连着几个账号被限流就不往下改了
-const LIMITED_MAX: u32 = 2;
+/// 被限流后每次等多久再试;加起来半小时多一点
+const WAITS: &[Duration] = &[
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+    Duration::from_secs(480),
+    Duration::from_secs(900),
+];
 
 /// 要改成什么;`None` 的不动。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -49,8 +56,16 @@ pub enum Job {
 /// 改得多快:同时改几个账号,每个线程改完一个歇多久再改下一个。
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
-    pub threads: usize,
-    pub gap: Duration,
+    threads: usize,
+    gap: Duration,
+    /// 被限流后每次等多久再试;空的就不重试
+    waits: &'static [Duration],
+}
+
+impl Pace {
+    pub fn new(threads: usize, gap: Duration) -> Self {
+        Self { threads, gap, waits: WAITS }
+    }
 }
 
 /// 一个账号现在的资料。
@@ -71,9 +86,11 @@ pub enum State {
     Waiting,
     Queued,
     Running,
+    /// 被限流了,到这个时刻(时:分:秒)自动再试
+    Limited(String),
     Done,
     Failed(String),
-    /// 点了停止或被限流,没有动它
+    /// 点了停止,没有动它
     Skipped,
 }
 
@@ -88,39 +105,27 @@ pub enum ProfileEvent {
     Progress(i64, String, State),
 }
 
-enum Fault {
-    Limited(String),
-    Other(String),
-}
+/// 没成的原因。
+struct Fault(String);
 
 impl From<ProfileError> for Fault {
     fn from(error: ProfileError) -> Self {
-        match error {
-            ProfileError::RateLimited => Self::Limited(error.to_string()),
-            ProfileError::NeedLogin => Self::Other("网页登录已失效，请重新登录这个账号".to_owned()),
-            ProfileError::Failed(text) => Self::Other(text),
-        }
+        Self(match error {
+            ProfileError::NeedLogin => "网页登录已失效，请重新登录这个账号".to_owned(),
+            error => error.to_string(),
+        })
     }
 }
 
 impl From<String> for Fault {
     fn from(text: String) -> Self {
-        Self::Other(text)
+        Self(text)
     }
 }
 
 impl Fault {
-    fn text(self) -> String {
-        match self {
-            Self::Limited(text) | Self::Other(text) => text,
-        }
-    }
-
     fn after(self, done: &str) -> Self {
-        match self {
-            Self::Limited(text) => Self::Limited(format!("{done}{text}")),
-            Self::Other(text) => Self::Other(format!("{done}{text}")),
-        }
+        Self(format!("{done}{}", self.0))
     }
 }
 
@@ -139,7 +144,7 @@ impl Core {
         let items = names.into_iter().map(|name| (name, stop.clone())).collect();
         self.for_each(items, AT_ONCE, async |shared, (name, stop): (String, CancellationToken)| {
             if !stop.is_cancelled() {
-                let look = shared.look(&name).await.map_err(Fault::text);
+                let look = shared.look(&name).await.map_err(|fault| fault.0);
                 shared.send(Event::Profile(ProfileEvent::Read(account_key(&name), look)));
             }
         });
@@ -188,19 +193,51 @@ impl Core {
 /// 一次修改里几个线程共用的。
 struct Batch {
     run: i64,
-    gap: Duration,
+    pace: Pace,
     jobs: Mutex<VecDeque<(String, Job)>>,
-    /// 连着几个账号被限流
-    limited: AtomicU32,
-    /// 点了停止,或者被限流
-    halt: CancellationToken,
+    /// 被限流的出口(代理,没有就是本机)要等到什么时候;走同一个出口的一起等
+    limited: Mutex<HashMap<Option<Proxy>, Instant>>,
+    stop: CancellationToken,
     base: Option<String>,
 }
 
 impl Batch {
+    fn new(run: i64, jobs: Vec<(String, Job)>, pace: Pace, stop: &CancellationToken, base: Option<&str>) -> Self {
+        Self {
+            run,
+            pace,
+            jobs: Mutex::new(jobs.into()),
+            limited: Mutex::default(),
+            stop: stop.clone(),
+            base: base.map(str::to_owned),
+        }
+    }
+
     fn take(&self) -> Option<(String, Job)> {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner).pop_front()
     }
+
+    /// 这个出口先歇 `wait`;别的线程定得更晚的话听它的。
+    fn hold(&self, exit: &Option<Proxy>, wait: Duration) {
+        let mut limited = self.limited.lock().unwrap_or_else(PoisonError::into_inner);
+        let until = limited.entry(exit.clone()).or_insert_with(Instant::now);
+        *until = (*until).max(Instant::now() + wait);
+    }
+
+    /// 这个出口还要等多久;不用等是 `None`。
+    fn held(&self, exit: &Option<Proxy>) -> Option<Duration> {
+        let limited = self.limited.lock().unwrap_or_else(PoisonError::into_inner);
+        limited.get(exit)?.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())
+    }
+}
+
+/// 一个账号这次用的网页登录和出口。
+struct Web<'a> {
+    batch: &'a Batch,
+    name: &'a str,
+    editor: Editor,
+    cookie: String,
+    exit: Option<Proxy>,
 }
 
 impl Shared {
@@ -213,14 +250,7 @@ impl Shared {
         base: Option<&str>,
     ) {
         let threads = pace.threads.clamp(1, jobs.len().max(1));
-        let batch = Arc::new(Batch {
-            run,
-            gap: pace.gap,
-            jobs: Mutex::new(jobs.into()),
-            limited: AtomicU32::new(0),
-            halt: stop.child_token(),
-            base: base.map(str::to_owned),
-        });
+        let batch = Arc::new(Batch::new(run, jobs, pace, stop, base));
         let mut workers = JoinSet::new();
         for _ in 0..threads {
             let (shared, batch) = (Arc::clone(self), Arc::clone(&batch));
@@ -229,81 +259,136 @@ impl Shared {
         while workers.join_next().await.is_some() {}
     }
 
+    fn report(&self, batch: &Batch, name: &str, state: State) {
+        self.send(Event::Profile(ProfileEvent::Progress(batch.run, account_key(name), state)));
+    }
+
     /// 一个线程:改完一个歇一下再拿下一个,直到没有了。
     async fn change_some(&self, batch: &Batch) {
         let mut first = true;
         while let Some((name, job)) = batch.take() {
-            let progress =
-                |state| self.send(Event::Profile(ProfileEvent::Progress(batch.run, account_key(&name), state)));
             if !first {
                 tokio::select! {
-                    () = sleep(batch.gap) => {}
-                    () = batch.halt.cancelled() => {}
+                    () = sleep(batch.pace.gap) => {}
+                    () = batch.stop.cancelled() => {}
                 }
             }
             first = false;
-            if batch.halt.is_cancelled() {
-                progress(State::Skipped);
+            if batch.stop.is_cancelled() {
+                self.report(batch, &name, State::Skipped);
                 continue;
             }
-            progress(State::Running);
-            let base = batch.base.as_deref();
+            self.report(batch, &name, State::Running);
             let result = match &job {
-                Job::Change(want) => self.change(batch.run, &name, want, base).await,
-                Job::Restore => self.restore_profile(&name, base).await,
+                Job::Change(want) => self.change(batch, &name, want).await,
+                Job::Restore => self.restore_profile(batch, &name).await,
             };
-            if !matches!(result, Err(Fault::Limited(_))) {
-                batch.limited.store(0, Relaxed);
-            } else if batch.limited.fetch_add(1, Relaxed) + 1 == LIMITED_MAX {
-                batch.halt.cancel();
-                self.log(Level::Warn, "设置个人资料：连着被 Steam 限流，后面的账号先不改了，过一会再重试");
-            }
-            progress(match result {
-                Ok(()) => State::Done,
-                Err(fault) => State::Failed(fault.text()),
-            });
+            self.report(
+                batch,
+                &name,
+                match result {
+                    Ok(()) => State::Done,
+                    Err(fault) => State::Failed(fault.0),
+                },
+            );
         }
     }
 
-    async fn editor(&self, name: &str, base: Option<&str>) -> Result<(Editor, String), Fault> {
+    /// 发一个请求。被限流就等一会只重发这一个,每次等得更久;等够次数还不行才算失败。
+    async fn ask<T, F>(&self, web: &Web<'_>, request: impl Fn() -> F) -> Result<T, ProfileError>
+    where
+        F: Future<Output = Result<T, ProfileError>>,
+    {
+        let Web { batch, name, exit, .. } = web;
+        let mut waits = batch.pace.waits.iter().zip(1..);
+        loop {
+            self.cool_down(web).await?;
+            let result = request().await;
+            if !matches!(result, Err(ProfileError::RateLimited)) || batch.pace.waits.is_empty() {
+                return result;
+            }
+            let Some((wait, count)) = waits.next() else {
+                let text = format!(
+                    "被 Steam 限流，自动重试了 {} 次还是不行，晚点再试，或给这个账号换个代理",
+                    batch.pace.waits.len()
+                );
+                return Err(ProfileError::Failed(text));
+            };
+            batch.hold(exit, *wait);
+            self.log(
+                Level::Warn,
+                format!("{name}：改资料被 Steam 限流，{} 秒后自动再试（第 {count} 次）", wait.as_secs()),
+            );
+        }
+    }
+
+    /// 出口被限流时等到能再试;点了停止就不等了。
+    async fn cool_down(&self, web: &Web<'_>) -> Result<(), ProfileError> {
+        let Web { batch, name, exit, .. } = web;
+        let mut waited = false;
+        while let Some(left) = batch.held(exit) {
+            // 错开一点,免得几个线程同时又撞上去
+            let extra = art::Dice::new().map_or(0, |mut dice| dice.below(left.as_millis() as usize / 5));
+            let left = left + Duration::from_millis(extra as u64);
+            let until = chrono::Local::now() + left;
+            self.report(batch, name, State::Limited(until.format("%H:%M:%S").to_string()));
+            waited = true;
+            tokio::select! {
+                () = sleep(left) => {}
+                () = batch.stop.cancelled() => {
+                    return Err(ProfileError::Failed("被 Steam 限流，点了停止就没再试".to_owned()));
+                }
+            }
+        }
+        if waited {
+            self.report(batch, name, State::Running);
+        }
+        Ok(())
+    }
+
+    async fn web<'a>(&self, batch: &'a Batch, name: &'a str) -> Result<Web<'a>, Fault> {
         let session = self.store().session(name).map_err(|error| error.to_string())?.unwrap_or_default();
         if session.cookie_header.is_empty() && !online::is_live(self, name) {
-            return Err(Fault::Other("这个账号没有网页会话，先登录一次".to_owned()));
+            return Err(Fault("这个账号没有网页会话，先登录一次".to_owned()));
         }
         let session = self.web_session(name).await?;
-        let proxy = self.web_proxy(name).await?;
-        let mut editor = Editor::new(proxy.as_ref(), &session.steam_id, &session.cookie_header)?;
-        if let Some(base) = base {
+        let exit = self.web_proxy(name).await?;
+        let mut editor = Editor::new(exit.as_ref(), &session.steam_id, &session.cookie_header)?;
+        if let Some(base) = &batch.base {
             editor.set_base(base);
         }
-        Ok((editor, session.cookie_header))
+        Ok(Web { batch, name, editor, cookie: session.cookie_header, exit })
     }
 
     /// 打开编辑页;网页登录过期了就让在线的账号换一次再试。
-    async fn open(&self, name: &str, base: Option<&str>) -> Result<(Editor, Option<Profile>), Fault> {
-        let (editor, cookie) = self.editor(name, base).await?;
-        match editor.read().await {
-            Err(ProfileError::NeedLogin) if self.fresh_login(name, &cookie).await => {
-                let (editor, _) = self.editor(name, base).await?;
-                let profile = editor.read().await?;
-                Ok((editor, profile))
+    async fn open<'a>(&self, batch: &'a Batch, name: &'a str) -> Result<(Web<'a>, Option<Profile>), Fault> {
+        let web = self.web(batch, name).await?;
+        match self.ask(&web, || web.editor.read()).await {
+            Err(ProfileError::NeedLogin) if self.fresh_login(name, &web.cookie).await => {
+                let web = self.web(batch, name).await?;
+                let profile = self.ask(&web, || web.editor.read()).await?;
+                Ok((web, profile))
             }
-            result => Ok((editor, result?)),
+            result => Ok((web, result?)),
         }
     }
 
-    async fn open_to_edit(&self, name: &str, base: Option<&str>) -> Result<(Editor, Profile), Fault> {
-        let (editor, profile) = self.open(name, base).await?;
+    async fn open_to_edit<'a>(&self, batch: &'a Batch, name: &'a str) -> Result<(Web<'a>, Profile), Fault> {
+        let (web, profile) = self.open(batch, name).await?;
         if let Some(profile) = profile {
-            return Ok((editor, profile));
+            return Ok((web, profile));
         }
-        editor.set_up().await?;
-        let profile = editor.read().await?;
-        Ok((editor, profile.ok_or_else(|| "没能开通社区资料，先在网页上设置一次".to_owned())?))
+        self.ask(&web, || web.editor.set_up()).await?;
+        let profile = self.ask(&web, || web.editor.read()).await?;
+        Ok((web, profile.ok_or_else(|| "没能开通社区资料，先在网页上设置一次".to_owned())?))
     }
 
     async fn look(&self, name: &str) -> Result<Look, Fault> {
-        let (editor, profile) = self.open(name, None).await?;
+        // 只是预览,被限流就先不看了
+        let pace = Pace { threads: 1, gap: Duration::ZERO, waits: &[] };
+        let batch = Batch::new(0, Vec::new(), pace, &CancellationToken::new(), None);
+        let (web, profile) = self.open(&batch, name).await?;
+        let editor = &web.editor;
         let blank = profile.is_none();
         let profile = profile.unwrap_or_default();
         // 头像看不到不影响别的
@@ -315,7 +400,7 @@ impl Shared {
         Ok(Look { name: profile.name, summary: profile.summary, country: profile.place.country, avatar, blank })
     }
 
-    async fn change(&self, run: i64, name: &str, want: &Want, base: Option<&str>) -> Result<(), Fault> {
+    async fn change(&self, batch: &Batch, name: &str, want: &Want) -> Result<(), Fault> {
         let avatar = match want.avatar.clone() {
             // 图片有问题就先别动账号
             Some(path) => {
@@ -324,9 +409,9 @@ impl Shared {
             }
             None => None,
         };
-        let (editor, profile) = self.open_to_edit(name, base).await?;
+        let (web, profile) = self.open_to_edit(batch, name).await?;
         let mut backup = ProfileBackup {
-            run,
+            run: batch.run,
             name: want.name.as_ref().map(|_| profile.name.clone()),
             summary: want.summary.as_ref().map(|_| profile.summary.clone()),
             place: want.country.as_ref().map(|_| {
@@ -336,11 +421,10 @@ impl Shared {
             avatar: None,
         };
         if avatar.is_some() {
-            match editor.avatar().await.map_err(|error| Fault::from(error).after("没存下原来的头像，没有改动："))?
-            {
+            let lost = |error| Fault::from(error).after("没存下原来的头像，没有改动：");
+            match self.ask(&web, || web.editor.avatar()).await.map_err(lost)? {
                 Some(old) => {
-                    let picture = editor.picture(&old.full).await;
-                    let picture = picture.map_err(|error| Fault::from(error).after("没存下原来的头像，没有改动："))?;
+                    let picture = self.ask(&web, || web.editor.picture(&old.full)).await.map_err(lost)?;
                     backup.avatar = Some(BASE64_STANDARD.encode(picture));
                 }
                 None => self.log(Level::Warn, format!("{name}：Steam 没给出原来的头像，换了以后头像不能还原")),
@@ -353,10 +437,10 @@ impl Shared {
             if country == profile.place.country { profile.place.clone() } else { Place { country, ..Place::default() } }
         });
         let edit = Edit { name: want.name.clone(), summary: want.summary.clone(), place, avatar };
-        self.apply(name, &editor, profile, edit).await
+        self.apply(&web, profile, edit).await
     }
 
-    async fn restore_profile(&self, name: &str, base: Option<&str>) -> Result<(), Fault> {
+    async fn restore_profile(&self, batch: &Batch, name: &str) -> Result<(), Fault> {
         let backup = self.store().profile_backup(name).map_err(|error| error.to_string())?;
         let backup = backup.ok_or_else(|| "没有存过原来的资料".to_owned())?;
         let avatar = backup.avatar.map(|text| BASE64_STANDARD.decode(text)).transpose();
@@ -366,14 +450,14 @@ impl Shared {
             place: backup.place.map(|[country, state, city]| Place { country, state, city }),
             avatar: avatar.map_err(|_| "存的头像坏了".to_owned())?,
         };
-        let (editor, profile) = self.open_to_edit(name, base).await?;
-        self.apply(name, &editor, profile, edit).await?;
+        let (web, profile) = self.open_to_edit(batch, name).await?;
+        self.apply(&web, profile, edit).await?;
         let removed = self.store().remove_profile_backup(name, backup.run);
         Ok(removed.map_err(|error| format!("已经还原，但记录没删掉：{error}"))?)
     }
 
     /// 只换要改的几项,别的照原样提交。
-    async fn apply(&self, name: &str, editor: &Editor, old: Profile, edit: Edit) -> Result<(), Fault> {
+    async fn apply(&self, web: &Web<'_>, old: Profile, edit: Edit) -> Result<(), Fault> {
         let mut new = old.clone();
         if let Some(name) = edit.name {
             new.name = name;
@@ -386,12 +470,15 @@ impl Shared {
         }
         let changed = new != old;
         if changed {
-            editor.save(&new).await?;
-            self.learn_persona(name, &new.name);
+            self.ask(web, || web.editor.save(&new)).await?;
+            self.learn_persona(web.name, &new.name);
         }
         if let Some(avatar) = edit.avatar {
             let done = if changed { "文字资料改好了，头像没换成：" } else { "头像没换成：" };
-            editor.upload(avatar).await.map_err(|error| Fault::from(error).after(done))?;
+            // 文字已经改好,被限流也只重发头像
+            self.ask(web, || web.editor.upload(avatar.clone()))
+                .await
+                .map_err(|error| Fault::from(error).after(done))?;
         }
         Ok(())
     }
@@ -504,7 +591,10 @@ mod tests {
         picture: Vec<u8>,
         /// 接下来几次上传头像回 500
         broken_uploads: usize,
-        limited: bool,
+        /// 接下来几个请求回 429
+        limited: usize,
+        limited_uploads: usize,
+        saves: usize,
         requests: usize,
     }
 
@@ -515,7 +605,8 @@ mod tests {
     impl Fake {
         fn answer(&mut self, base: &str, head: &str, body: &[u8]) -> (u16, Vec<u8>) {
             self.requests += 1;
-            if self.limited {
+            if self.limited > 0 {
+                self.limited -= 1;
                 return (429, Vec::new());
             }
             let path = head.split(' ').nth(1).unwrap();
@@ -534,6 +625,10 @@ mod tests {
                 return (200, self.picture.clone());
             }
             if path == "/actions/FileUploader" {
+                if self.limited_uploads > 0 {
+                    self.limited_uploads -= 1;
+                    return (429, Vec::new());
+                }
                 if self.broken_uploads > 0 {
                     self.broken_uploads -= 1;
                     return (500, Vec::new());
@@ -544,6 +639,7 @@ mod tests {
                 self.uploads.push(self.picture.clone());
                 return (200, br#"{"success":true}"#.to_vec());
             }
+            self.saves += 1;
             assert!(head.starts_with("POST ") && path.ends_with("/edit"), "{head}");
             for (key, value) in url::form_urlencoded::parse(body) {
                 match &*key {
@@ -609,12 +705,17 @@ mod tests {
     }
 
     fn pace(threads: usize, seconds: u64) -> Pace {
-        Pace { threads, gap: Duration::from_secs(seconds) }
+        const WAITS: &[Duration] = &[Duration::from_millis(20), Duration::from_millis(40)];
+        Pace { threads, gap: Duration::from_secs(seconds), waits: WAITS }
     }
 
     fn states(core: &Core) -> Vec<(String, State)> {
         let progress = |event| match event {
-            Event::Profile(ProfileEvent::Progress(_, key, state)) if state != State::Running => Some((key, state)),
+            Event::Profile(ProfileEvent::Progress(_, key, state))
+                if !matches!(state, State::Running | State::Limited(_)) =>
+            {
+                Some((key, state))
+            }
             _ => None,
         };
         core.drain().into_iter().filter_map(progress).collect()
@@ -671,25 +772,67 @@ mod tests {
         assert_eq!(fake.lock().unwrap().requests, before);
     }
 
+    fn rename(names: &[&str]) -> Vec<(String, Job)> {
+        let job = Job::Change(Want { name: Some("新名".into()), ..Want::default() });
+        names.iter().map(|name| ((*name).to_owned(), job.clone())).collect()
+    }
+
+    /// 换头像时被限流:等一会只重发头像,文字不重发。
     #[tokio::test]
-    async fn stops_when_limited_or_told_to() {
-        let fake = Arc::new(Mutex::new(Fake { limited: true, ..Fake::default() }));
+    async fn a_limited_step_is_tried_again() {
+        let old = to_png(&picture(184, 184, [1, 2, 3, 255])).unwrap();
+        let fake = Fake { name: "原名".into(), picture: old, limited_uploads: 2, ..Fake::default() };
+        let fake = Arc::new(Mutex::new(fake));
         let base = serve(Arc::clone(&fake)).await;
-        let core = core(&["a", "b", "c", "d"]);
-        let jobs = || -> Vec<(String, Job)> {
-            let job = Job::Change(Want { name: Some("新名".into()), ..Want::default() });
-            ["a", "b", "c", "d"].map(|name| (name.to_owned(), job.clone())).into()
-        };
+        let file = std::env::temp_dir().join(format!("steam-tools-limited-{}.png", std::process::id()));
+        std::fs::write(&file, to_png(&picture(200, 200, [200, 0, 0, 255])).unwrap()).unwrap();
+        let core = core(&["a"]);
+        let want = Want { name: Some("新名".into()), avatar: Some(file.clone()), ..Want::default() };
+        let jobs = vec![("a".to_owned(), Job::Change(want))];
+        core.shared.change_all(1, jobs, pace(1, 0), &CancellationToken::new(), Some(&base)).await;
+        std::fs::remove_file(&file).unwrap();
+        let seen: Vec<State> = core
+            .drain()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Profile(ProfileEvent::Progress(_, _, state)) => Some(state),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(seen.last(), Some(&State::Done));
+        assert!(seen.iter().filter(|state| matches!(state, State::Limited(_))).count() >= 2, "{seen:?}");
+        let fake = fake.lock().unwrap();
+        assert_eq!((fake.saves, fake.uploads.len(), fake.limited_uploads), (1, 1, 0));
+    }
+
+    #[tokio::test]
+    async fn being_limited_does_not_stop_the_rest() {
+        // 头一个等两次还不行就算失败,后面的照样改
+        let fake = Arc::new(Mutex::new(Fake { name: "原名".into(), limited: 3, ..Fake::default() }));
+        let base = serve(Arc::clone(&fake)).await;
+        let names = ["a", "b", "c", "d"];
+        let core = core(&names);
         let stop = CancellationToken::new();
-        core.shared.change_all(1, jobs(), pace(1, 0), &stop, Some(&base)).await;
+        core.shared.change_all(1, rename(&names), pace(1, 0), &stop, Some(&base)).await;
         let seen = states(&core);
-        assert!(seen[..2].iter().all(|(_, state)| matches!(state, State::Failed(reason) if reason.contains("限流"))));
-        assert!(seen[2..].iter().all(|(_, state)| *state == State::Skipped));
-        assert_eq!((seen.len(), fake.lock().unwrap().requests), (4, 2));
-        stop.cancel();
-        core.shared.change_all(2, jobs(), pace(3, 60), &stop, Some(&base)).await;
-        assert!(states(&core).iter().all(|(_, state)| *state == State::Skipped));
-        assert_eq!(fake.lock().unwrap().requests, 2);
+        assert!(matches!(&seen[0].1, State::Failed(reason) if reason.contains("自动重试了 2 次")), "{seen:?}");
+        assert!(seen.len() == 4 && seen[1..].iter().all(|(_, state)| *state == State::Done), "{seen:?}");
+
+        // 等着的时候点停止,马上就停
+        fake.lock().unwrap().limited = usize::MAX;
+        let slow = Pace { waits: WAITS, ..pace(2, 60) };
+        let (started, before) = (std::time::Instant::now(), fake.lock().unwrap().requests);
+        let halt = async {
+            sleep(Duration::from_millis(500)).await;
+            stop.cancel();
+        };
+        tokio::join!(core.shared.change_all(2, rename(&names), slow, &stop, Some(&base)), halt);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let seen = states(&core);
+        let stopped = |state: &State| matches!(state, State::Failed(reason) if reason.contains("点了停止"));
+        assert_eq!(seen.iter().filter(|(_, state)| stopped(state)).count(), 2, "{seen:?}");
+        assert_eq!(seen.iter().filter(|(_, state)| *state == State::Skipped).count(), 2);
+        assert!(fake.lock().unwrap().requests - before <= 2, "等的时候不再发请求");
     }
 
     /// 几个线程一起改:同时不超过设的数量,每个账号正好改一次。

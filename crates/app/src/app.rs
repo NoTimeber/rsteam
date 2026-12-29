@@ -1578,6 +1578,14 @@ mod tests {
         window.click(798.0, 463.0);
         window.shot("profile-running");
         let (run, names, states) = window.app.accounts.open_profile().plan();
+        for at in 1..=2 {
+            let state = State::Limited(format!("10:32:1{at}"));
+            let event = crate::core::profile::ProfileEvent::Progress(run, format!("demo_user{at:02}"), state);
+            window.app.handle(Event::Profile(event));
+        }
+        window.settle();
+        window.shot("profile-limited");
+        assert!(window.app.accounts.open_profile().running(), "等限流也算没改完");
         assert!(run > 0 && states.iter().all(|state| *state != State::Waiting));
         assert_eq!(names[0].as_deref(), Some("Lucky01"));
         for at in 1..=6 {

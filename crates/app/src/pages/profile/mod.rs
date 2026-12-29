@@ -54,6 +54,11 @@ impl Line {
         Self { key, name, old: None, want, saved: None, restore: false, state: State::Waiting }
     }
 
+    /// 被限流的,等到什么时候再试。
+    fn limited(&self) -> Option<&str> {
+        if let State::Limited(until) = &self.state { Some(until) } else { None }
+    }
+
     fn job(&self) -> Job {
         if self.restore { Job::Restore } else { Job::Change(self.want.clone()) }
     }
@@ -161,7 +166,7 @@ fn thumb(ui: &mut Ui<'_>, bitmap: Option<&Bitmap>, size: f32, tip: &str) {
 impl ProfilePage {
     /// 改到一半时不能换一批账号。
     pub fn running(&self) -> bool {
-        self.lines.iter().any(|line| matches!(line.state, State::Queued | State::Running))
+        self.lines.iter().any(|line| matches!(line.state, State::Queued | State::Running | State::Limited(_)))
     }
 
     /// 给这些账号重新开始填;填过的内容留着。
@@ -345,7 +350,7 @@ impl ProfilePage {
             }
         }
         cx.log.push(Level::Info, format!("开始设置个人资料：{} 个账号（{} 线程）", jobs.len(), self.threads));
-        let pace = Pace { threads: self.threads, gap: Duration::from_secs(self.gap) };
+        let pace = Pace::new(self.threads, Duration::from_secs(self.gap));
         cx.core.change_profiles(self.run, jobs, pace, self.stop.clone());
     }
 

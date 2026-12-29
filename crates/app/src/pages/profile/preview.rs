@@ -47,6 +47,10 @@ fn state_cell(ui: &mut Ui<'_>, line: &Line) {
         (State::Waiting, _) => drop(ui.badge(format_args!("待{verb}"))),
         (State::Queued, _) => drop(ui.badge("排队中")),
         (State::Running, _) => drop(ui.badge(format_args!("{verb}中")).warning()),
+        (State::Limited(until), _) => {
+            let tip = format!("被 Steam 限流了，{until} 自动再试，只重发没成功的那一步");
+            ui.badge("等限流").warning().tooltip(&tip);
+        }
         (State::Done, _) => drop(ui.badge(format_args!("已{verb}")).success()),
         (State::Failed(reason), _) => drop(ui.badge("失败").danger().tooltip(reason)),
         (State::Skipped, _) => drop(ui.badge("没改").tooltip("停止了，没有动这个账号")),
@@ -62,6 +66,11 @@ impl ProfilePage {
         });
         if let Some(first) = failed.into_iter().next() {
             ui.alert(first).danger();
+        }
+        let limited: Vec<&str> = self.lines.iter().filter_map(Line::limited).collect();
+        if let Some(soonest) = limited.iter().min() {
+            let count = limited.len();
+            ui.alert(format!("{count} 个账号被 Steam 限流，{soonest} 自动再试，每次等得更久")).warning();
         }
         self.preview_table(ui);
         let reading = self.lines.iter().filter(|line| line.old.is_none()).count();
@@ -100,7 +109,7 @@ impl ProfilePage {
                 let stopping = self.stop.is_cancelled();
                 let label = if stopping { "正在停…" } else { "停止" };
                 let button = ui.button(label).icon(IconName::Stop).outline().disabled(stopping);
-                if button.tooltip("正在改的会改完，后面的不改").clicked() {
+                if button.tooltip("正在改的会改完，等限流的不再等，后面的不改").clicked() {
                     self.stop.cancel();
                 }
                 return;
