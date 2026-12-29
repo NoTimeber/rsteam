@@ -162,6 +162,7 @@ impl CartPanel {
             name: seat.name.clone(),
             note: format!("余额 {}", seat.balance_text()),
             locked: "",
+            kind: 0,
         });
         let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -171,7 +172,7 @@ impl CartPanel {
             } else {
                 "请选择在线账户"
             };
-            self.picker.show(ui, selected, &choices, hint);
+            self.picker.show(ui, cx, selected, &choices, hint);
             if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
                 *selected = seats.iter().map(|seat| seat.key.clone()).collect();
             }

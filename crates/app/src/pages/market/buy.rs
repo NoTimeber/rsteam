@@ -308,7 +308,7 @@ impl BuyTab {
             self,
             |_, _| {},
             |ui, this| {
-                this.accounts(ui, tools, picked);
+                this.accounts(ui, cx, tools, picked);
                 // 没选账号也能看行情,用第一个在线的
                 let viewer = picked.first().or(tools.seats.first()).cloned();
                 let mut again = false;
@@ -330,7 +330,7 @@ impl BuyTab {
         );
     }
 
-    fn accounts(&mut self, ui: &mut Ui<'_>, tools: &Tools<'_>, picked: &[Seat]) {
+    fn accounts(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, tools: &Tools<'_>, picked: &[Seat]) {
         // 一张求购单只能按一种币种填价
         let currency = picked.first().map(|seat| seat.currency);
         let choices = tools.seats.iter().map(|seat| Choice {
@@ -342,11 +342,12 @@ impl BuyTab {
                 Some(currency) if seat.currency != currency => "币种不同",
                 _ => "",
             },
+            kind: seat.currency,
         });
         let choices: Vec<Choice> = choices.collect();
         ui.text("求购账户（可多选，限同一币种）").text_sm().muted();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            self.picker.show(ui, &mut self.selected, &choices, "选账号");
+            self.picker.show(ui, cx, &mut self.selected, &choices, "选账号");
             if ui.button("全选").small().ghost().clicked() {
                 let mut usable = tools.seats.iter().filter(|seat| seat.currency != 0).peekable();
                 let target = currency.or(usable.peek().map(|seat| seat.currency));

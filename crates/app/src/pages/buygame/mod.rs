@@ -433,6 +433,7 @@ impl BuyGamePage {
                     name: seat.name.clone(),
                     note: seat.note(),
                     locked: "",
+                    kind: 0,
                 });
                 let choices: Vec<Choice> = choices.collect();
                 let hint = if seats.is_empty() {
@@ -440,7 +441,7 @@ impl BuyGamePage {
                 } else {
                     "请选择在线账户"
                 };
-                self.picker.show(ui, &mut self.selected, &choices, hint);
+                self.picker.show(ui, cx, &mut self.selected, &choices, hint);
                 if ui.button("全选").small().ghost().disabled(seats.is_empty()).clicked() {
                     self.selected = seats.iter().map(|seat| seat.key.clone()).collect();
                 }

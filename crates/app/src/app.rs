@@ -1493,6 +1493,11 @@ mod tests {
             let (balance, currency) = if at % 3 == 0 { (76.22, 3) } else { (162.96, 23) };
             store.update_wallet(name, true, Some(balance), Some(currency)).unwrap();
         }
+        for (name, members) in [("小号", 0..15), ("欧区", 15..20), ("交易专用", 20..40), ("空的分组", 0..0)]
+        {
+            let group = store.create_group(name).unwrap();
+            store.assign_group(&names[members], &group.id).unwrap();
+        }
         drop(store);
         for name in &names {
             app.handle(Event::Status(name.clone(), Status::Online));
@@ -1513,16 +1518,24 @@ mod tests {
         window.click(1010.0, 154.0);
         window.shot("crowd-open");
         // 点名字、点勾选框都只算一次
-        window.click(1000.0, 238.0);
+        window.click(1000.0, 324.0);
         assert_eq!(window.app.purchase.chosen().last().map(String::as_str), Some("demo_user01"));
         assert_eq!(window.app.purchase.chosen().len(), 41);
-        window.click(922.0, 238.0);
+        window.click(922.0, 324.0);
         assert_eq!(window.app.purchase.chosen(), names);
         // 搜出来再取消
-        window.click(990.0, 202.0);
+        window.click(990.0, 288.0);
         window.type_text("crowd_40");
-        window.click(1000.0, 238.0);
+        window.click(1000.0, 324.0);
         assert_eq!(window.app.purchase.chosen(), &names[..39]);
+        // 点分组整组补齐,再点整组取消
+        window.click(956.0, 256.0);
+        assert_eq!(window.app.purchase.chosen(), names);
+        window.click(956.0, 256.0);
+        assert_eq!(window.app.purchase.chosen(), &names[..20]);
+        window.shot("crowd-group-off");
+        window.click(956.0, 256.0);
+        window.click(1000.0, 324.0);
         window.press(cpui::Key::Escape);
         window.shot("crowd-closed");
         assert_eq!(window.app.purchase.chosen().len(), 39);
@@ -1539,6 +1552,15 @@ mod tests {
             window.settle();
             window.shot(name);
         }
+        // 求购整组选:只选和第一个同币种的
+        let mut window = with_market(light, 0, (1300.0, 820.0));
+        crowd(&mut window.app);
+        window.app.market.pick(&[]);
+        window.settle();
+        window.click(400.0, 238.0);
+        window.shot("crowd-buy-groups");
+        window.click(370.0, 312.0);
+        window.shot("crowd-buy-group-on");
     }
 
     const ADD: (f32, f32) = (740.0, 279.0);

@@ -158,10 +158,11 @@ impl ListingsTab {
             name: seat.name.clone(),
             note: String::new(),
             locked: "",
+            kind: 0,
         });
         let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            self.picker.show(ui, &mut self.accounts, &choices, "选账号");
+            self.picker.show(ui, cx, &mut self.accounts, &choices, "选账号");
             if ui.button("全选").small().ghost().clicked() {
                 self.accounts = tools.seats.iter().map(|seat| seat.key.clone()).collect();
             }
