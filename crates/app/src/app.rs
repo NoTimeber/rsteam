@@ -674,7 +674,7 @@ mod tests {
         window.app.data = window.app.core.snapshot().unwrap();
         window.app.page = Page::Proxies;
         window.settle();
-        window.click(1131.0, 329.0);
+        window.click(1131.0, 364.0);
         window.shot("proxy-removing");
         assert!(window.app.proxies.impact().contains("demo_user03"));
         let refused = |window: &Window, name: &str, group: &str| {
@@ -686,7 +686,7 @@ mod tests {
         assert!(refused(&window, "demo_user03", ""));
 
         window.open("proxy-groups");
-        window.click(806.0, 377.0);
+        window.click(800.0, 376.0);
         window.shot("proxy-group-removing");
         let impact = window.app.proxies.impact();
         assert!(impact.contains("demo_user01、demo_user02") && !impact.contains("demo_user03"), "{impact}");
@@ -712,6 +712,41 @@ mod tests {
         window.app.page = Page::Proxies;
         window.settle();
         assert!(accounts != window.shot("proxies-data"));
+    }
+
+    /// 代理列表:行数少就多高,多了滚动;点一行选中,行里的按钮、开关只做自己的事。
+    #[test]
+    fn proxy_rows_can_be_picked_and_switched() {
+        let (light, dark) = theme::themes();
+        let sizes = [
+            ("light", light, SIZE),
+            ("dark", dark, SIZE),
+            ("small", light, (860.0, 560.0)),
+            ("wide", light, (1600.0, 760.0)),
+        ];
+        for (name, theme, size) in sizes {
+            let mut window = Window::sized(sample(), theme, size);
+            window.app.page = Page::Proxies;
+            let mut config = window.app.core.store().proxies().unwrap();
+            config.proxies[1].notes = "机房乙，月底到期，记得续费".into();
+            config.proxies[2].enabled = false;
+            for i in 0..if name == "light" { 0 } else { 30 } {
+                let host = format!("a-long-host-name-{i}.proxy.example.com");
+                config.save_proxy(Proxy { host, port: 10_000 + i, ..Proxy::default() }).unwrap();
+            }
+            window.app.core.store().set_proxies(&config).unwrap();
+            window.app.data = window.app.core.snapshot().unwrap();
+            window.settle();
+            let list = window.shot(&format!("proxies-{name}"));
+            if name != "light" {
+                continue;
+            }
+            window.click(600.0, 269.0);
+            assert!(list != window.shot("proxies-picked"));
+            assert_eq!(window.app.proxies.picked(), 1);
+            window.click(1019.0, 317.0);
+            assert_eq!(window.app.data.proxies.proxies.iter().filter(|proxy| proxy.enabled).count(), 1);
+        }
     }
 
     /// 点 GC 列会弹出菜单,连着的也能点。

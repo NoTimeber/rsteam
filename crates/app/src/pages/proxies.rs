@@ -3,12 +3,16 @@
 use std::collections::{BTreeSet, HashSet};
 
 use chrono::{Local, TimeZone};
-use cpui::{Align, Color, IconName, TableColumn, Ui};
-use store::proxies::{Candidates, CheckStatus, Config, Kind, Protocol, Proxy};
+use cpui::{Align, Color, IconName, Style, TableColumn, Ui};
+use store::proxies::{Candidates, CheckStatus, Config, Kind, Protocol, Proxy, ProxyGroup};
 
-use super::{Cx, footer, icon_button, stat, tick, to_ids, to_rows};
+use super::{Cx, footer, icon_button, tick, to_ids, to_rows};
 
 const ALL: &str = "*";
+/// 代理列表每行多高,表头也一样
+const ROW: f32 = 48.0;
+/// 弹窗里内容的宽度
+const FORM: f32 = 472.0;
 const COLORS: [(&str, u32); 8] = [
     ("amber", 0xf5_9e0b),
     ("blue", 0x3b_82f6),
@@ -75,7 +79,36 @@ fn dot(ui: &mut Ui<'_>, color: Color) {
     ui.column().w(10).h(10).rounded_full().bg(color).children(|_| {});
 }
 
+/// 上次检测看到的出口 IP。
+fn exit(proxy: &Proxy) -> Option<String> {
+    let check = proxy.check.as_ref().filter(|check| !check.ip.is_empty())?;
+    Some(match check.ips.len() {
+        0 | 1 => format!("{} {}", check.ip, check.country),
+        count => format!("{} 等 {count} 个 {}", check.ip, check.country),
+    })
+}
+
+/// 列表每行开头的方块,颜色看检测结果。
+fn tile(ui: &mut Ui<'_>, proxy: &Proxy) {
+    let theme = ui.theme();
+    let color = match &proxy.check {
+        _ if !proxy.enabled => theme.muted_foreground,
+        Some(check) if check.status == CheckStatus::Healthy => theme.success,
+        Some(_) => theme.danger,
+        None => theme.muted_foreground,
+    };
+    let tile = ui.row().w(32).h(32).items_center().justify_center().rounded_md().bg(color.alpha(0.12));
+    tile.children(|ui| {
+        ui.icon(IconName::Globe).text_color(color);
+    });
+}
+
 impl ProxiesPage {
+    #[cfg(test)]
+    pub fn picked(&self) -> usize {
+        self.picked.len()
+    }
+
     #[cfg(test)]
     pub fn impact(&self) -> &str {
         &self.impact
@@ -196,7 +229,9 @@ impl ProxiesPage {
             }
             let label = if self.picked.is_empty() { "检测全部" } else { "检测所选" };
             let busy = !self.checking.is_empty();
-            if ui.button(label).icon(IconName::Refresh).small().outline().loading(busy).clicked() && !busy {
+            let button = ui.button(label).icon(IconName::Refresh).small().outline().loading(busy);
+            let tip = "点一行选中，按住 Ctrl 或 Shift 多选，就能只检测或删除选中的";
+            if button.tooltip(tip).clicked() && !busy {
                 let wanted = |proxy: &&Proxy| self.picked.is_empty() || self.picked.contains(&proxy.id);
                 *act = Some(Act::Check(config.proxies.iter().filter(wanted).cloned().collect()));
             }
@@ -223,29 +258,51 @@ impl ProxiesPage {
         let ids: Vec<&str> = rows.iter().map(|proxy| proxy.id.as_str()).collect();
         let mut selected = to_rows(&self.picked, &ids);
         let slots = cx.core.slots();
-        let columns = [
-            TableColumn::new("协议").w(54),
-            TableColumn::new("地址").w_fill(),
-            TableColumn::new("类型").w(92),
+        // 窄窗口放不下出口这一列,写到地址下面那行
+        let wide = ui.window_size().0 >= 1080.0;
+        let mut columns = vec![
+            TableColumn::new("代理").w_fill(),
             TableColumn::new("代理组").w(90),
             TableColumn::new("检测").w(68),
             TableColumn::new("出口").w(136),
-            TableColumn::new("账号").w(48).align(Align::End),
-            TableColumn::new("启用").w(52),
-            TableColumn::new("").w(96).align(Align::End),
+            TableColumn::new("账号").w(40).align(Align::End),
+            TableColumn::new("启用").w(44),
+            TableColumn::new("操作").w(80).align(Align::End),
         ];
-        let table = ui.table(&columns, rows.len()).row_height(40).h_fill().selection(&mut selected);
-        let changed = table
-            .show(|line, index| {
+        if !wide {
+            columns.remove(3);
+        }
+        // 有几行就多高,放不下才滚动;3 是边框和表头下面的线
+        let height = (rows.len() + 1) as f32 * ROW + 3.0;
+        let frame = ui.container(Style::column().w_fill().h_fill().max_h(height));
+        let changed = frame.children(|ui| {
+            let table = ui.table(&columns, rows.len()).row_height(ROW).h_fill().selection(&mut selected);
+            let table = table.show(|line, index| {
                 let proxy = rows[index];
-                line.text(proxy.protocol.name().to_uppercase()).muted();
-                line.text(proxy.address()).truncate();
                 let kind = match proxy.kind {
                     Kind::Static => "静态".to_owned(),
                     Kind::Rotating if proxy.is_sticky() => format!("轮换 {} IP", proxy.pool_size),
                     Kind::Rotating => "轮换".to_owned(),
                 };
-                line.text(kind).muted();
+                let mut about = format!("{} · {kind}", proxy.protocol.name().to_uppercase());
+                if let Some(exit) = exit(proxy).filter(|_| !wide) {
+                    about.push_str(&format!(" · 出口 {exit}"));
+                }
+                if !proxy.notes.is_empty() {
+                    about.push_str(" · ");
+                    about.push_str(&proxy.notes);
+                }
+                line.cell(|ui| {
+                    ui.row().w_fill().gap(10).items_center().children(|ui| {
+                        tile(ui, proxy);
+                        ui.column().w_fill().children(|ui| {
+                            let theme = ui.theme();
+                            let color = if proxy.enabled { theme.foreground } else { theme.muted_foreground };
+                            ui.text(proxy.address()).font_medium().text_color(color).truncate();
+                            ui.text(&about).text_sm().muted().truncate().tooltip(&about);
+                        });
+                    });
+                });
                 line.cell(|ui| {
                     ui.row().gap(4).items_center().children(|ui| {
                         for group in config.groups.iter().filter(|group| proxy.group_ids.contains(&group.id)) {
@@ -274,13 +331,12 @@ impl ProxiesPage {
                         }
                     }
                 });
-                match check.filter(|check| !check.ip.is_empty()) {
-                    Some(check) if check.ips.len() > 1 => {
-                        line.text(format_args!("{} 等 {} 个 {}", check.ip, check.ips.len(), check.country)).truncate()
-                    }
-                    Some(check) => line.text(format_args!("{} {}", check.ip, check.country)).truncate(),
-                    None => line.text("—").muted(),
-                };
+                if wide {
+                    match exit(proxy) {
+                        Some(exit) => line.text(exit).truncate(),
+                        None => line.text("—").muted(),
+                    };
+                }
                 line.text(slots.values().filter(|slot| slot.proxy_id == proxy.id).count());
                 line.cell(|ui| {
                     let mut on = proxy.enabled;
@@ -289,7 +345,7 @@ impl ProxiesPage {
                     }
                 });
                 line.cell(|ui| {
-                    ui.row().gap(2).children(|ui| {
+                    ui.row().gap(0).children(|ui| {
                         if icon_button(ui, IconName::Refresh, "检测", !self.checking.contains(&proxy.id)) {
                             *act = Some(Act::Check(vec![proxy.clone()]));
                         }
@@ -301,9 +357,9 @@ impl ProxiesPage {
                         }
                     });
                 });
-            })
-            .response()
-            .changed();
+            });
+            table.response().changed()
+        });
         if changed {
             self.picked = to_ids(&selected, &ids);
         } else {
@@ -314,22 +370,28 @@ impl ProxiesPage {
     /// 单个和批量共用的设置:类型、IP 数、限速、代理组。
     fn shared_fields(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>) {
         let form = &mut self.form;
-        ui.field("类型").children(|ui| {
-            ui.segmented(&mut form.kind).children(|kinds| {
-                kinds.item(Kind::Static, "静态 IP");
-                kinds.item(Kind::Rotating, "轮换 IP");
+        ui.row().w_fill().gap(12).items_start().children(|ui| {
+            half(ui, |ui| {
+                ui.field("类型").children(|ui| {
+                    ui.segmented(&mut form.kind).children(|kinds| {
+                        kinds.item(Kind::Static, "静态 IP");
+                        kinds.item(Kind::Rotating, "轮换 IP");
+                    });
+                });
+            });
+            half(ui, |ui| {
+                ui.field("每分钟最多登录几次").description("超过就排队，0 为不限。").children(|ui| {
+                    ui.number_input(&mut form.logins_per_minute, 0..=10_000).no_steppers().w_fill();
+                });
             });
         });
         if form.kind == Kind::Rotating {
             ui.field("IP 数量")
                 .description("填了就给每个账号固定一个 IP：地址或用户名里用 {n} 写编号的位置，webshare 的 -rotate 会自动换。0 为每次连接都换。")
                 .children(|ui| {
-                    ui.number_input(&mut form.pool_size, 0..=100_000);
+                    ui.number_input(&mut form.pool_size, 0..=100_000).no_steppers().w(230);
                 });
         }
-        ui.field("每分钟最多登录几次").description("超过就排队，0 为不限。").children(|ui| {
-            ui.number_input(&mut form.logins_per_minute, 0..=10_000);
-        });
         if !cx.data.proxies.groups.is_empty() {
             ui.field("代理组").children(|ui| {
                 ui.flow().w_fill().gap(10).children(|ui| {
@@ -348,29 +410,39 @@ impl ProxiesPage {
         let mut save = false;
         let title = if self.form.id.is_empty() { "添加代理" } else { "编辑代理" };
         ui.dialog("proxy").title(title).children(|ui| {
-            ui.column().w(460).gap(12).children(|ui| {
+            ui.column().w(FORM).gap(14).children(|ui| {
                 let form = &mut self.form;
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.field("协议").children(|ui| {
-                        ui.select(&mut form.protocol, &PROTOCOLS).w(100);
+                ui.row().w_fill().gap(12).children(|ui| {
+                    ui.column().w(100).children(|ui| {
+                        ui.field("协议").children(|ui| {
+                            ui.select(&mut form.protocol, &PROTOCOLS).w_fill();
+                        });
                     });
-                    ui.field("主机").children(|ui| {
-                        ui.text_input(&mut form.host).placeholder("proxy.example.com").w(220);
+                    ui.column().w_fill().children(|ui| {
+                        ui.field("主机").children(|ui| {
+                            ui.text_input(&mut form.host).placeholder("proxy.example.com").w_fill();
+                        });
                     });
-                    ui.field("端口").children(|ui| {
-                        ui.number_input(&mut form.port, 0..=u16::MAX);
+                    ui.column().w(90).children(|ui| {
+                        ui.field("端口").children(|ui| {
+                            ui.number_input(&mut form.port, 0..=u16::MAX).no_steppers().w_fill();
+                        });
                     });
                 });
-                ui.row().w_fill().gap(8).children(|ui| {
-                    ui.field("用户名").children(|ui| {
-                        ui.text_input(&mut form.username).w(220);
+                ui.row().w_fill().gap(12).children(|ui| {
+                    half(ui, |ui| {
+                        ui.field("用户名").children(|ui| {
+                            ui.text_input(&mut form.username).placeholder("没有就不填").w_fill();
+                        });
                     });
-                    ui.field("密码").children(|ui| {
-                        ui.text_input(&mut form.password).password().revealable().w(220);
+                    half(ui, |ui| {
+                        ui.field("密码").children(|ui| {
+                            ui.text_input(&mut form.password).password().revealable().w_fill();
+                        });
                     });
                 });
                 ui.field("备注").children(|ui| {
-                    ui.text_input(&mut form.notes).w_fill();
+                    ui.text_input(&mut form.notes).placeholder("选填，会显示在列表里").w_fill();
                 });
                 self.shared_fields(ui, cx);
             });
@@ -408,7 +480,7 @@ impl ProxiesPage {
     fn import_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let mut save = false;
         ui.dialog("proxy-import").title("批量导入代理").children(|ui| {
-            ui.column().w(464).gap(12).children(|ui| {
+            ui.column().w(FORM).gap(14).children(|ui| {
                 ui.text("每行一个：host:port、host:port:用户名:密码，或 socks5://用户名:密码@host:port。").muted();
                 ui.text_input(&mut self.import_text).multiline(7).max_rows(10).mono().w_fill();
                 ui.field("默认协议").description("没写 http://、https:// 或 socks5:// 前缀的行用这个。").children(
@@ -478,7 +550,7 @@ impl ProxiesPage {
     fn groups_dialog(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let (mut save, mut remove, mut link) = (false, None, None);
         ui.dialog("proxy-groups").title("代理组").children(|ui| {
-            ui.column().w(464).gap(12).children(|ui| match &mut self.group_form {
+            ui.column().w(FORM).gap(14).children(|ui| match &mut self.group_form {
                 Some((id, name, color)) => {
                     ui.field("名字").children(|ui| {
                         ui.text_input(name).w_fill().autofocus();
@@ -525,19 +597,22 @@ impl ProxiesPage {
                     });
                 }
                 None => {
-                    for group in &cx.data.proxies.groups {
-                        let count =
-                            cx.data.proxies.proxies.iter().filter(|proxy| proxy.group_ids.contains(&group.id)).count();
-                        ui.row().w_fill().gap(8).items_center().children(|ui| {
-                            dot(ui, color_of(&group.color));
-                            ui.text(&group.name).truncate();
-                            ui.text(format_args!("{count} 个代理")).text_sm().muted();
-                            ui.spacer();
-                            if icon_button(ui, IconName::Edit, "编辑", true) {
-                                self.group_form = Some((group.id.clone(), group.name.clone(), group.color.clone()));
-                            }
-                            if icon_button(ui, IconName::Trash, "删除代理组（代理保留）", true) {
-                                remove = Some(group.id.clone());
+                    if cx.data.proxies.groups.is_empty() {
+                        ui.text("还没有代理组。建好以后，可以给账户分组或单个账号指定用哪一组代理。").muted();
+                    } else {
+                        ui.column().w_fill().bordered().rounded_lg().children(|ui| {
+                            for (at, group) in cx.data.proxies.groups.iter().enumerate() {
+                                if at > 0 {
+                                    ui.separator();
+                                }
+                                match group_row(ui, &cx.data.proxies, group) {
+                                    Some(GroupAct::Edit) => {
+                                        self.group_form =
+                                            Some((group.id.clone(), group.name.clone(), group.color.clone()));
+                                    }
+                                    Some(GroupAct::Remove) => remove = Some(group.id.clone()),
+                                    None => {}
+                                }
                             }
                         });
                     }
@@ -579,6 +654,41 @@ impl ProxiesPage {
             self.group_form = None;
         }
     }
+}
+
+/// 弹窗里并排的两项,各占一半。
+fn half(ui: &mut Ui<'_>, content: impl FnOnce(&mut Ui<'_>)) {
+    ui.column().w((FORM - 12.0) / 2.0).children(content);
+}
+
+enum GroupAct {
+    Edit,
+    Remove,
+}
+
+/// 「代理组」窗口里的一行。
+fn group_row(ui: &mut Ui<'_>, config: &Config, group: &ProxyGroup) -> Option<GroupAct> {
+    let count = config.proxies.iter().filter(|proxy| proxy.group_ids.contains(&group.id)).count();
+    let linked = config.account_groups.values().filter(|links| links.contains(&group.id)).count();
+    let mut about = format!("{count} 个代理");
+    if linked > 0 {
+        about.push_str(&format!(" · {linked} 个账户分组在用"));
+    }
+    let mut act = None;
+    ui.row().w_fill().h(56).px(14).gap(12).items_center().children(|ui| {
+        dot(ui, color_of(&group.color));
+        ui.column().w_fill().children(|ui| {
+            ui.text(&group.name).font_medium().truncate();
+            ui.text(about).text_sm().muted().truncate();
+        });
+        if icon_button(ui, IconName::Edit, "编辑", true) {
+            act = Some(GroupAct::Edit);
+        }
+        if icon_button(ui, IconName::Trash, "删除代理组（代理保留）", true) {
+            act = Some(GroupAct::Remove);
+        }
+    });
+    act
 }
 
 /// 名字多了只列前面的。
@@ -630,13 +740,27 @@ fn stats(ui: &mut Ui<'_>, cx: &Cx<'_>) {
     let count = |status: Option<CheckStatus>| {
         proxies.iter().filter(|proxy| proxy.check.as_ref().map(|check| check.status) == status).count()
     };
-    ui.flow().w_fill().gap(8).children(|ui| {
-        stat(ui, "代理", proxies.len());
-        stat(ui, "已启用", proxies.iter().filter(|proxy| proxy.enabled).count());
-        stat(ui, "能用", count(Some(CheckStatus::Healthy)));
-        stat(ui, "不通", count(Some(CheckStatus::Unreachable)));
-        stat(ui, "没测过", count(None));
-        stat(ui, "用着的账号", cx.core.slots().len());
+    let theme = ui.theme();
+    let (good, bad) = (count(Some(CheckStatus::Healthy)), count(Some(CheckStatus::Unreachable)));
+    let cells = [
+        ("代理", proxies.len(), None),
+        ("已启用", proxies.iter().filter(|proxy| proxy.enabled).count(), None),
+        ("能用", good, (good > 0).then_some(theme.success)),
+        ("不通", bad, (bad > 0).then_some(theme.danger)),
+        ("没测过", count(None), None),
+        ("用着的账号", cx.core.slots().len(), None),
+    ];
+    // 一整条,每格一样宽,中间用竖线隔开
+    ui.row().w_fill().h(64).bg_surface().bordered().rounded_lg().items_center().children(|ui| {
+        for (at, (label, value, color)) in cells.into_iter().enumerate() {
+            if at > 0 {
+                ui.column().w(1).h(32).bg(theme.border).children(|_| {});
+            }
+            ui.column().w_fill().px(16).gap(2).children(|ui| {
+                ui.text(label).text_sm().muted().truncate();
+                ui.text(value).text_size(18).font_semibold().text_color(color.unwrap_or(theme.foreground));
+            });
+        }
     });
 }
 
