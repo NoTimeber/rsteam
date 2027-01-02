@@ -1354,6 +1354,34 @@ mod tests {
         assert!(window.app.market.product().is_some_and(|name| name.contains("Kilowatt")));
     }
 
+    /// 按下鼠标时输入框先失去焦点,下拉不能跟着关掉;点别处才关。
+    #[test]
+    fn market_products_can_be_clicked() {
+        let search = |size, text: &str| {
+            let mut window = with_market(theme::themes().0, 0, size);
+            window.click(1044.0, 224.0);
+            window.click(500.0, 224.0);
+            window.type_text(text);
+            window.wait(|app| app.market.listed().is_some_and(|count| count > 0));
+            window.settle();
+            window
+        };
+        let mut window = search(SIZE, "千瓦");
+        window.shot("market-click-list");
+        window.click(500.0, 264.0);
+        window.shot("market-click-picked");
+        assert_eq!(window.app.market.product(), Some("Kilowatt Case"));
+        assert_eq!(window.app.market.listed(), None, "选好就收起");
+
+        let mut window = search(SIZE, "红线");
+        window.click(700.0, 354.0);
+        assert!(window.app.market.product().is_some(), "后面的行也能点");
+
+        let mut window = search(SIZE, "千瓦");
+        window.click(700.0, 700.0);
+        assert_eq!((window.app.market.product(), window.app.market.listed()), (None, None));
+    }
+
     /// 挂单、上架、下架都要先确认;没登录查不到价格时要说出来,不能直接上架。
     #[test]
     fn market_actions_ask_first() {

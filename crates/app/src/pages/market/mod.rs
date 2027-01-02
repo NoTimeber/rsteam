@@ -234,6 +234,11 @@ impl MarketPage {
         self.buy.product()
     }
 
+    /// 搜商品的下拉里列出了几件
+    pub fn listed(&self) -> Option<usize> {
+        self.buy.listed()
+    }
+
     pub fn open_tab(&mut self, tab: usize) {
         self.tab = TABS[tab].0;
     }

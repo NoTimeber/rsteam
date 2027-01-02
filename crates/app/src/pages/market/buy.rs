@@ -144,8 +144,9 @@ impl Search {
         let width = input.rect().w;
         let theme = ui.theme();
         let menu = ui.overlay_for(&input, Place::Below(input.rect()));
-        let menu = menu.w(width).p(4).bg_surface().bordered().rounded_md().shadow_md();
-        let (_, menu) = menu.children_with_response(|ui| {
+        let menu = menu.w(width).bg_surface().bordered().rounded_md().shadow_md();
+        // 浮层自己的 hovered 不算里面的行,要套一层普通容器来认;不然按下鼠标时列表先关了,点不中
+        let inside = |ui: &mut Ui<'_>| {
             if !ready || self.found.is_empty() {
                 let text = match () {
                     () if !ready => "搜索中…",
@@ -172,10 +173,11 @@ impl Search {
                     }
                 }
             });
-        });
+        };
+        let (_, menu) = menu.children(|ui| ui.column().w_fill().p(4).children_with_response(inside));
         if let Some(product) = picked {
             self.pick(product);
-        } else if !input.focused() && !menu.hovered() {
+        } else if !input.focused() && !menu.hovered() && !menu.pressed() {
             self.open = false;
         }
     }
@@ -586,6 +588,13 @@ impl BuyTab {
     #[cfg(test)]
     pub fn pick(&mut self, keys: &[String]) {
         self.selected = keys.to_vec();
+    }
+
+    /// 下拉开着、列出了几件;关着或还没搜完是 `None`
+    #[cfg(test)]
+    pub fn listed(&self) -> Option<usize> {
+        let search = &self.search;
+        (search.open && search.found_for == search.text.trim()).then_some(search.found.len())
     }
 
     #[cfg(test)]
