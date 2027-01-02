@@ -430,4 +430,23 @@ mod tests {
         assert_eq!(read_page(730, r#"{"success":false,"error":"no"}"#, &Extras::new()), Err(failed("no")));
         assert!(read_page(730, "null", &Extras::new()).is_err());
     }
+
+    proptest::proptest! {
+        /// 中文、英文的解锁日期读出来是同一个时刻(网页版 62285da 认不出中文的)。
+        #[test]
+        fn every_unlock_date_is_read(day in 0..20_000_i64, hour in 0..24_i64) {
+            let at = (day * 24 + hour) * 3600;
+            let date = DateTime::from_timestamp(at, 0).unwrap();
+            for format in ["%Y年%-m月%-d日 (%-H:%M:%S) GMT", "可交易时间：%Y年%m月%d日（%-H:%M）GMT", "Tradable After %b %-d, %Y (%-H:%M:%S) GMT"] {
+                let text = date.format(format).to_string();
+                proptest::prop_assert_eq!(date_in(&text), Some(at), "{}", text);
+            }
+        }
+
+        /// 随便什么文字都不会让它崩溃。
+        #[test]
+        fn odd_dates_are_ignored(text in "[0-9年月日After :（）()]{0,24}") {
+            let _ = date_in(&text);
+        }
+    }
 }

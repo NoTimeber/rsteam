@@ -146,4 +146,24 @@ mod tests {
         store.set_profile_threads(8).unwrap();
         assert_eq!(store.profile_threads().unwrap(), Some(8));
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// 最早的原样一直留着,同一次里重试不会盖掉它。
+        #[test]
+        fn the_oldest_look_always_survives(runs in proptest::collection::vec((1..9_i64, 0..3_u8), 1..25)) {
+            let store = Store::in_memory().unwrap();
+            let mut runs = runs;
+            runs.sort_unstable();
+            for (run, name) in &runs {
+                store.save_profile_backup("Fake", named(*run, &name.to_string())).unwrap();
+            }
+            let all = store.profile_backups("fake").unwrap();
+            let (run, name) = runs[0];
+            proptest::prop_assert_eq!(&all[0], &named(run, &name.to_string()));
+            proptest::prop_assert!(all.len() <= KEPT);
+            proptest::prop_assert_eq!(all.last().unwrap().run, runs[runs.len() - 1].0);
+        }
+    }
 }

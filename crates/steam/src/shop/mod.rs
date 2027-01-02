@@ -734,4 +734,117 @@ pub(crate) mod tests {
         let data = store_data(&fake, Game::Cs2).await.unwrap();
         assert_eq!((data.country.as_str(), data.currency, data.sheet), ("CH", "CHF", vec![0, 8]));
     }
+
+    use proptest::prelude::*;
+
+    /// 结果码一共 2^32 种,只有这六个不算「可能已扣款」。判断只靠 match 里列出的码,
+    /// 列出的都小于 300,其余的全走同一条路,所以查 0..300 加两头就是全部。
+    #[test]
+    fn every_result_code_is_covered() {
+        let clear = |code| code == OK || [43, 69, 73, 83, 107].contains(&code);
+        for code in (0..300).chain([1 << 31, u32::MAX]).filter(|code| *code != OK) {
+            assert_eq!(!not_authorized(code).maybe_paid, clear(code), "{code}");
+        }
+    }
+
+    /// 币种编号一一对应,来回都对得上(网页版 3441218 用错了钱包的编号)。全部 43 个都查。
+    #[test]
+    fn store_currencies_are_one_to_one() {
+        for (at, iso) in STORE_CURRENCIES.iter().enumerate().filter(|(_, iso)| !iso.is_empty()) {
+            assert_eq!(store_currency(iso), Some(at as i32));
+            let init = order(Game::Cs2, iso, vec![line(1, 1, 1)]).init().unwrap();
+            assert_eq!(init.currency, (*iso != "USD").then_some(at as i32), "美元不能带编号");
+        }
+    }
+
+    /// 反例(还没修):Steam 推来的游戏编号大于 32 位时被截短,会被当成 CS2。
+    #[test]
+    #[ignore = "已知反例,等用户决定怎么修"]
+    fn a_huge_app_id_is_not_cs2() {
+        let mut body = b"\x01\0MessageObject\0\x07appid\0".to_vec();
+        body.extend(((1_u64 << 32) + 730).to_le_bytes());
+        body.extend([8, 8]);
+        assert_ne!(AuthRequest::parse(&body).unwrap().app_id, 730);
+    }
+
+    fn cart() -> impl Strategy<Value = Vec<OrderLine>> {
+        let def = prop_oneof![1..50_u32, Just(major::TOKEN)];
+        prop::collection::vec((def, 0..70_u32, 1..5000_i64), 0..8)
+            .prop_map(|lines| lines.into_iter().map(|(def, quantity, price)| line(def, quantity, price)).collect())
+    }
+
+    proptest! {
+        /// 拆单(网页版 d2bfe60、7b58737):件数和钱一分不差,每笔最多 20 件,代币整笔单独下。
+        #[test]
+        fn splitting_keeps_everything(lines in cart()) {
+            let orders = split(&lines);
+            for one in &orders {
+                prop_assert!(!one.is_empty() && one.iter().all(|line| line.quantity > 0));
+                if one.iter().any(|line| line.def_index == major::TOKEN) {
+                    prop_assert_eq!(one.len(), 1);
+                } else {
+                    prop_assert!(one.iter().map(|line| line.quantity).sum::<u32>() <= MAX_UNITS_PER_ORDER);
+                }
+            }
+            // 按原来的顺序摊开成一件一件的,前后完全一样
+            let units = |lines: &[OrderLine]| -> Vec<(u32, i64)> {
+                lines.iter().flat_map(|one| vec![(one.def_index, one.price); one.quantity as usize]).collect()
+            };
+            prop_assert_eq!(units(&orders.concat()), units(&lines));
+        }
+
+        /// 代币订单带总枚数,钱按份数算(0378317)。
+        #[test]
+        fn token_orders_carry_the_amount(quantity in 1..1000_u32, price in 1..100_000_i64) {
+            let init = order(Game::Cs2, "CNY", vec![line(major::TOKEN, quantity, price)]).init().unwrap();
+            let item = &init.line_items[0];
+            prop_assert_eq!((item.quantity(), item.supplemental_data()), (1, u64::from(quantity) * 100));
+            prop_assert_eq!(i64::from(item.cost_in_local_currency()), i64::from(quantity) * price);
+        }
+
+        /// 订单金额要么算对,要么不下单;不会悄悄截短。
+        #[test]
+        fn costs_are_exact_or_refused(quantity in 0..=20_u32, price in 0..=(1_i64 << 40)) {
+            match order(Game::Tf2, "USD", vec![line(1, quantity, price)]).init() {
+                Ok(init) => {
+                    prop_assert_eq!(i64::from(init.line_items[0].cost_in_local_currency()), i64::from(quantity) * price);
+                }
+                Err(_) => prop_assert!(i64::from(quantity) * price > i64::from(u32::MAX) || quantity == 0 || price == 0),
+            }
+        }
+
+        /// 扣款请求里的 64 位编号原样读出(8b63a42)。
+        #[test]
+        fn big_ids_are_read_whole(order_id: u64, trans_id: u64) {
+            let mut body = b"\x01\0MessageObject\0\x07orderid\0".to_vec();
+            body.extend(order_id.to_le_bytes());
+            body.extend(b"\x07transid\0");
+            body.extend(trans_id.to_le_bytes());
+            body.extend([8, 8]);
+            prop_assert_eq!(AuthRequest::parse(&body), Ok(AuthRequest { app_id: 0, order_id, trans_id }));
+        }
+
+        /// 只同意自己这笔订单的扣款,别的编号一个都不点。
+        #[test]
+        fn strangers_are_never_authorized(asked in 1..200_u64) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            let fake = shop(Game::Cs2, asked);
+            let bought = runtime.block_on(buy(&fake, &order(Game::Cs2, "CNY", vec![line(1, 1, 100)])));
+            prop_assert_eq!(bought.is_ok(), asked == 77);
+            prop_assert_eq!(fake.authorized.lock().unwrap().len(), usize::from(asked == 77));
+        }
+
+        /// 每个请求的编号不为 0,也不重复(8b63a42)。
+        #[test]
+        fn jobs_are_unique(times in 1..5_usize) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            let fake = shop(Game::Cs2, 77);
+            for _ in 0..times {
+                runtime.block_on(buy(&fake, &order(Game::Cs2, "CNY", vec![line(1, 1, 100)]))).unwrap();
+            }
+            let jobs = fake.jobs.lock().unwrap().clone();
+            let unique: std::collections::HashSet<u64> = jobs.iter().copied().collect();
+            prop_assert!(unique.len() == jobs.len() && !unique.contains(&0));
+        }
+    }
 }

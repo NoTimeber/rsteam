@@ -941,4 +941,53 @@ mod tests {
         let free = steam(&[("packagedetails", free)]).await.checkout.package(1, "US").await.unwrap();
         assert_eq!((free.name.as_str(), free.price, free.available), ("subid 1", 0, true));
     }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        /// 购物车里正好是要买的才付款:多一件、少一件、换一件、数量不对都不行。
+        #[test]
+        fn only_the_exact_cart_passes(want in prop::collection::vec(1..6_u32, 1..5), have in prop::collection::vec((1..6_u32, 1..3_i64), 0..5)) {
+            let items: Vec<Value> = have.iter().map(|(id, count)| json!({"packageid": id, "quantity": count})).collect();
+            let (mut left, mut right) = (want.clone(), have.iter().map(|one| one.0).collect::<Vec<_>>());
+            left.sort_unstable();
+            right.sort_unstable();
+            let same = left == right && have.iter().all(|one| one.1 == 1);
+            prop_assert_eq!(check_cart(&items, &want).is_ok(), same);
+        }
+
+        /// 付款前的最后一关:放行的总价 = 货价 + 税,货价不超过确认的,税不超过 30%,币种相同。
+        #[test]
+        fn approved_prices_hold(
+            base in 0..100_000_i64, discount in 0..50_000_i64, tax in 0..40_000_i64,
+            shipping in 0..2_i64, currency in 0..4_i64, approved in 0..100_000_i64,
+        ) {
+            let reply = json!({"base": base, "discount": discount.to_string(), "tax": tax, "shipping": shipping, "currencycode": currency});
+            let goods = base - discount;
+            let fine = goods >= 0 && goods <= approved && tax * 100 <= goods * 30 && shipping == 0 && currency < 2;
+            match check_price(&reply, &order(approved)) {
+                Ok(total) => prop_assert!(fine && total == goods + tax && total <= approved + approved * 30 / 100),
+                Err(_) => prop_assert!(!fine),
+            }
+        }
+
+        /// 只有 Steam 明确说成了才算成功,明确说不成才算失败。
+        #[test]
+        fn payments_are_done_only_when_steam_says_so(success in 0..30_i64, detail in prop::option::of(0..40_i64)) {
+            let paid = verdict(&json!({"success": success, "purchaseresultdetail": detail}));
+            prop_assert_eq!(matches!(paid, Some(Paid::Done)), (success, detail) == (1, Some(0)));
+            prop_assert_eq!(matches!(paid, Some(Paid::Failed(_))), detail.is_some_and(|detail| detail != 0));
+        }
+    }
+
+    /// 反例(还没修):税大到 `tax * 100` 溢出时,发布版里会绕回成负数,30% 的上限就不管用了。
+    /// 要 Steam 给出九千万亿元以上的税才会遇到。
+    #[test]
+    #[ignore = "已知反例,等用户决定怎么修"]
+    fn an_absurd_tax_is_refused() {
+        let tax = i64::MAX / 100 + 1;
+        let reply = json!({"base": 1000, "tax": tax, "currencycode": 1});
+        let seen = std::panic::catch_unwind(|| check_price(&reply, &order(1000)));
+        assert!(matches!(seen, Ok(Err(_))), "{seen:?}");
+    }
 }

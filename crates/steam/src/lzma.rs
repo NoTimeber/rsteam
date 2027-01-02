@@ -43,3 +43,43 @@ pub fn decompress(raw: &[u8]) -> Result<Vec<u8>, LzmaError> {
     }
     Ok(output)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pack(plain: &[u8]) -> Vec<u8> {
+        let mut standard = Vec::new();
+        lzma_rs::lzma_compress(&mut Cursor::new(plain), &mut standard).unwrap();
+        // 标准头是 5 字节属性 + 8 字节大小
+        let mut raw = b"LZMA".to_vec();
+        raw.extend((plain.len() as u32).to_le_bytes());
+        raw.extend((standard.len() as u32 - 13).to_le_bytes());
+        raw.extend(&standard[..5]);
+        raw.extend(&standard[13..]);
+        raw
+    }
+
+    proptest::proptest! {
+        /// 压缩过的价格解得开,内容不变(网页版 42fe7a0)。
+        #[test]
+        fn packed_data_comes_back(plain in proptest::collection::vec(0..6_u8, 1..600)) {
+            proptest::prop_assert_eq!(decompress(&pack(&plain)).unwrap(), plain);
+        }
+
+        /// 坏数据只会报错,不会崩溃,也不会多给。
+        #[test]
+        fn damaged_data_is_refused(plain in proptest::collection::vec(0..6_u8, 1..300), at: usize, byte: u8, cut: usize) {
+            let mut raw = pack(&plain);
+            let at = at % raw.len();
+            raw[at] = byte;
+            raw.truncate(raw.len() - cut % 8);
+            if raw.len() > 7 {
+                let size = u32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]);
+                if let Ok(out) = decompress(&raw) {
+                    proptest::prop_assert_eq!(out.len(), size as usize);
+                }
+            }
+        }
+    }
+}

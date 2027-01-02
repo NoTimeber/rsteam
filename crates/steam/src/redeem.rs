@@ -210,4 +210,20 @@ mod tests {
         assert!(matches!(checkout.redeem("X").await, Redeemed::Unsure(_)));
         seen.await.unwrap();
     }
+
+    /// 网页版 edce913 把失败当成功:只有 success 是 1 才算兑好;没有说清楚的都算待核实。
+    /// 两个数里有分支的值都在 0..100,再加没写和范围外的,全部查一遍。
+    #[test]
+    fn success_is_only_said_by_steam() {
+        let numbers = || (0..100).chain([-1, 9999]).map(Some).chain([None]);
+        for success in numbers() {
+            for detail in numbers() {
+                let seen = verdict(&serde_json::json!({"success": success, "detail": detail}));
+                assert_eq!(matches!(seen, Redeemed::Done { .. }), success == Some(1), "{success:?} {detail:?}");
+                let vague = [0, 4, 66].contains(&detail.unwrap_or(0))
+                    && !success.is_some_and(|code| code == 1 || code == 84 || (detail.unwrap_or(0) == 0 && REFUSED.contains(&code)));
+                assert_eq!(matches!(seen, Redeemed::Unsure(_)), vague, "{success:?} {detail:?}");
+            }
+        }
+    }
 }

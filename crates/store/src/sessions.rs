@@ -107,4 +107,25 @@ mod tests {
         assert_eq!((back.refresh_token.as_str(), back.steam_id.as_str()), ("t", ""));
         assert_eq!(back.other["cookies"][0], "a=1");
     }
+
+    /// 反例(还没修):两个不同的 Steam 账号名共用一份会话,后登录的会顶掉先登录的,
+    /// 用前一个名字取到的是后一个账号的令牌。修好后把 `ignore` 去掉。
+    #[test]
+    #[ignore = "已知反例,等用户决定怎么修"]
+    fn different_accounts_never_share_a_session() {
+        let store = Store::in_memory().unwrap();
+        for (name, token) in [("player", "t1"), ("player_", "t2")] {
+            let session = Session { account_name: name.into(), refresh_token: token.into(), ..Session::default() };
+            store.put_session(&session).unwrap();
+        }
+        assert_eq!(store.session("player").unwrap().unwrap().refresh_token, "t1");
+    }
+
+    proptest::proptest! {
+        /// 名字里只有字母数字、点和横线时,不同的名字一定分开存。
+        #[test]
+        fn plain_names_have_their_own_session(a in "[a-zA-Z0-9.-]{1,64}", b in "[a-zA-Z0-9.-]{1,64}") {
+            proptest::prop_assert_eq!(session_key(&a) == session_key(&b), a == b);
+        }
+    }
 }

@@ -526,4 +526,34 @@ mod tests {
         assert!(stickers.len() == 1 && problems.contains("5416"));
         assert!(sticker_prices(&Fake::new(|_, _, _| {})).await.unwrap_err().contains("5425"));
     }
+
+    proptest::proptest! {
+        /// 随便什么余额、价钱、张数:发出去的总价一定对、不超过余额、最多 10 张;不合适的一条都不发。
+        #[test]
+        fn redemptions_never_cost_more_than_the_balance(balance: u32, price: u32, quantity in 0..14_u32, small: bool) {
+            let (balance, price) = if small { (balance % 500, price % 60) } else { (balance, price) };
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            let fake = Fake::new(|_, _, _| {});
+            let order = Redemption { sticker: 7, name: String::new(), quantity, price };
+            let tokens = Tokens { balance: Some(balance), ..Tokens::default() };
+            let done = runtime.block_on(redeem(&fake, tokens, &order));
+            let cost = u64::from(price) * u64::from(quantity);
+            let fits = price > 0 && (1..=10).contains(&quantity) && cost <= u64::from(balance);
+            let sent = fake.sent.lock().unwrap();
+            if fits {
+                let request = RedeemRequest {
+                    campaign_id: SEASON,
+                    balance,
+                    cost: cost as u32,
+                    items: vec![sticker_key(7); quantity as usize],
+                };
+                proptest::prop_assert_eq!(&*sent, &[(REDEEM_MISSION_REWARD, request.encode().unwrap())]);
+                proptest::prop_assert!(!done.unwrap().confirmed, "没看到变化不能说换好了");
+            } else {
+                // 唯一的例外:总价正好顶到 u32 的上限,余额也是上限
+                proptest::prop_assume!(balance != u32::MAX);
+                proptest::prop_assert!(done.is_err() && sent.is_empty());
+            }
+        }
+    }
 }

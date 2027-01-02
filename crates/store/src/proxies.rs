@@ -748,4 +748,111 @@ mod tests {
         assert_eq!(back.proxies[0].protocol, Protocol::Socks5);
         assert!(matches!(back.candidates("x", "g"), Candidates::Proxies(list) if list.len() == 1));
     }
+
+    use proptest::prelude::*;
+
+    /// 随机的一步操作:(做什么, 代理, 代理组, 账号)
+    type Step = (u8, usize, usize, usize);
+
+    fn walk(config: &mut Config, (what, proxy, group, account): Step) {
+        let names = ["alice", "bob", "carol"];
+        let name = vec![names[account].to_owned()];
+        let proxy_id = config.proxies.get(proxy).map(|one| one.id.clone());
+        let group_id = config.groups.get(group).map(|one| one.id.clone());
+        let bind = |proxy: Option<String>, group: Option<String>| Binding::Bind {
+            proxy_ids: proxy.into_iter().collect(),
+            group_ids: group.into_iter().collect(),
+        };
+        match what {
+            0 | 1 => {
+                let line = format!("10.0.0.{proxy}:80");
+                let template = Proxy { group_ids: group_id.into_iter().collect(), ..Proxy::default() };
+                config.import(&line, &template).unwrap();
+            }
+            2 => config.remove_proxies(&proxy_id.into_iter().collect()),
+            3 => drop(config.save_group("", &format!("组{group}"), "")),
+            4 => config.remove_group(&group_id.unwrap_or_default()),
+            5 => config.bind(&name, Some(&bind(proxy_id, None))),
+            6 => config.bind(&name, Some(&bind(None, group_id))),
+            7 => config.bind(&name, Some(&Binding::Direct)),
+            8 => config.bind(&name, None),
+            9 => config.link_account_group("g", group_id.into_iter().collect()),
+            10 => {
+                if let Some(one) = config.proxies.get_mut(proxy) {
+                    one.enabled = !one.enabled;
+                }
+            }
+            _ => drop(config.distribute(&name, &proxy_id.into_iter().collect::<Vec<_>>())),
+        }
+    }
+
+    proptest! {
+        /// 加过代理以后,除非用户自己选了直连,哪个账号都不会直连;
+        /// 指定过代理的账号,代理删光了也不会改用别的(40e170f、3f58e63)。
+        #[test]
+        fn nobody_goes_direct_by_accident(
+            steps in prop::collection::vec((0..12_u8, 0..4_usize, 0..3_usize, 0..3_usize), 0..40),
+        ) {
+            let mut config = Config::default();
+            let mut used = false;
+            for step in steps {
+                walk(&mut config, step);
+                used |= !config.proxies.is_empty();
+                prop_assert_eq!(config.used(), used);
+                for (name, group) in [("alice", ""), ("bob", "g"), ("carol", "")] {
+                    let binding = config.accounts.get(name);
+                    let linked = config.account_groups.contains_key(group);
+                    match config.candidates(name, group) {
+                        Candidates::Direct => prop_assert!(!used || binding == Some(&Binding::Direct)),
+                        Candidates::Proxies(list) => {
+                            prop_assert!(!list.is_empty() && list.iter().all(|one| one.enabled));
+                            prop_assert!(binding != Some(&Binding::Direct));
+                            if let Some(Binding::Bind { proxy_ids, group_ids }) = binding {
+                                let allowed = |one: &&Proxy| {
+                                    proxy_ids.contains(&one.id)
+                                        || one.group_ids.iter().any(|id| {
+                                            group_ids.contains(id)
+                                                || config.account_groups.get(group).is_some_and(|all| all.contains(id))
+                                        })
+                                };
+                                prop_assert!(list.iter().all(allowed), "用了没指定的代理");
+                            } else if !linked {
+                                // 别的账号单独绑的代理不在公共池里
+                                let pinned = config.pinned();
+                                prop_assert!(list.iter().all(|one| !pinned.contains(one.id.as_str())));
+                            }
+                        }
+                        Candidates::PoolEmpty => prop_assert!(used && binding.is_none() && !linked),
+                        Candidates::Gone | Candidates::Refused(_) => prop_assert!(binding.is_some() || linked),
+                    }
+                }
+            }
+        }
+
+        /// 平均分:每个代理分到的账号数最多差一个。
+        #[test]
+        fn sharing_out_is_even(accounts in 1..40_usize, count in 1..12_usize) {
+            let lines: Vec<String> = (0..count).map(|at| format!("10.0.0.{at}:80")).collect();
+            let mut config = with(&lines.join("\n"));
+            let ids: Vec<String> = config.proxies.iter().map(|one| one.id.clone()).collect();
+            let names: Vec<String> = (0..accounts).map(|at| format!("user{at}")).collect();
+            config.distribute(&names, &ids).unwrap();
+            let load = |id: &String| {
+                let bound = config.accounts.values();
+                bound.filter(|one| matches!(one, Binding::Bind { proxy_ids, .. } if proxy_ids.contains(id))).count()
+            };
+            let loads: Vec<usize> = ids.iter().map(load).collect();
+            prop_assert_eq!(loads.iter().sum::<usize>(), accounts);
+            prop_assert!(loads.iter().max().unwrap() - loads.iter().min().unwrap() <= 1);
+        }
+
+        /// 存了再读,一模一样。
+        #[test]
+        fn a_line_keeps_its_parts(host in "[a-z]{1,8}\\.com", port in 1..=u16::MAX, user in "[a-z0-9-]{1,8}", word in "[a-zA-Z0-9]{1,8}") {
+            for line in [format!("{host}:{port}:{user}:{word}"), format!("http://{user}:{word}@{host}:{port}")] {
+                let one = with(&line).proxies.remove(0);
+                prop_assert_eq!((&one.host, one.port, &one.username, &one.password), (&host, port, &user, &word));
+            }
+        }
+    }
 }

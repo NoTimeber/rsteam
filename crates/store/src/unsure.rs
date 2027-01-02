@@ -146,4 +146,52 @@ mod tests {
         store.set_setting(Paying::Game.key(), &"坏的").unwrap();
         assert!(store.has_unsure_payment(Paying::Game, "fake").is_err(), "读不出来不能当成没有");
     }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// 随便怎么记、删、推余额,待核实的都不会自己消失,也不会拦错账号(e577aa1、b21f723)。
+        #[test]
+        fn unsure_payments_match_a_simple_model(
+            steps in prop::collection::vec((0..4_u8, 0..3_usize, 0..4_u8, 0..3_usize), 0..25),
+        ) {
+            const KINDS: [Paying; 3] = [Paying::Game, Paying::InGame, Paying::Tokens];
+            const NAMES: [&str; 3] = ["Alice", "bob", "carol"];
+            let store = Store::in_memory().unwrap();
+            // (种类, 交易号) → 账号
+            let mut model: Vec<(usize, String, usize)> = Vec::new();
+            for (step, kind, id, name) in steps {
+                let id = id.to_string();
+                match step {
+                    0 | 1 => {
+                        let payment = UnsurePayment {
+                            name: NAMES[name].into(),
+                            transaction: id.clone(),
+                            reason: "超时".into(),
+                            ..UnsurePayment::default()
+                        };
+                        store.save_unsure_payment(KINDS[kind], payment).unwrap();
+                        model.retain(|known| (known.0, &known.1) != (kind, &id));
+                        model.push((kind, id, name));
+                    }
+                    2 => {
+                        store.remove_unsure_payment(KINDS[kind], &id).unwrap();
+                        model.retain(|known| (known.0, &known.1) != (kind, &id));
+                    }
+                    _ => store.note_pushed_balance(NAMES[name], 1).unwrap(),
+                }
+                for (kind, paying) in KINDS.into_iter().enumerate() {
+                    let count = model.iter().filter(|known| known.0 == kind).count();
+                    prop_assert_eq!(store.unsure_payments(paying).unwrap().len(), count);
+                    for (name, text) in NAMES.iter().enumerate() {
+                        let blocked = model.iter().any(|known| (known.0, known.2) == (kind, name));
+                        let text = text.to_uppercase();
+                        prop_assert_eq!(store.has_unsure_payment(paying, &text).unwrap(), blocked);
+                    }
+                }
+            }
+        }
+    }
 }

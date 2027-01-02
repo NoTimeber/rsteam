@@ -129,4 +129,25 @@ mod tests {
         assert_eq!(parse(&[]), Err(BadKv));
         assert_eq!(parse(&b"\0a\0".repeat(100)), Err(BadKv));
     }
+
+    proptest::proptest! {
+        /// 64 位编号不管多大都原样读出(8b63a42:大过 i64 的读不出)。
+        #[test]
+        fn every_id_is_read_whole(id: u64, signed: i64) {
+            let mut bytes = b"\x07id\0".to_vec();
+            bytes.extend(id.to_le_bytes());
+            bytes.extend(b"\x0asigned\0");
+            bytes.extend(signed.to_le_bytes());
+            bytes.push(8);
+            let table = parse(&bytes).unwrap();
+            proptest::prop_assert_eq!((table.id("ID"), table.int("signed")), (Some(id), Some(signed)));
+            proptest::prop_assert_eq!(table.int("id"), i64::try_from(id).ok(), "放不下的不能变成别的数");
+        }
+
+        /// 随便什么字节都不会让它崩溃。
+        #[test]
+        fn garbage_never_panics(bytes in proptest::collection::vec(0..14_u8, 0..200)) {
+            let _ = parse(&bytes);
+        }
+    }
 }
