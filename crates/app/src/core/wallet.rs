@@ -185,9 +185,8 @@ impl Shared {
     /// Steam 换了新的登录令牌,旧的可能就不能用了:名单里的账号要存下来。
     fn keep_token(&self, name: &str, steam_id: &str, token: String) {
         let store = self.store();
-        let key = account_key(name);
         let save = || {
-            if !store.accounts()?.iter().any(|account| account.key() == key) {
+            if store.account(name)?.is_none() {
                 return Ok(());
             }
             let mut session = store.session(name)?.unwrap_or_default();

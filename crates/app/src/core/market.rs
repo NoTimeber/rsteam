@@ -353,8 +353,7 @@ impl Shared {
 
     /// 钱包币种(不知道是 0)和国家。
     fn wallet(&self, name: &str) -> (i64, String) {
-        let accounts = self.store().accounts().unwrap_or_default();
-        let account = accounts.into_iter().find(|account| account.key() == account_key(name));
+        let account = self.store().account(name).ok().flatten();
         account.map(|account| (account.currency.unwrap_or(0), account.country)).unwrap_or_default()
     }
 

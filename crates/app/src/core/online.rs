@@ -157,7 +157,7 @@ impl Shared {
         let proxy = self.proxy_for(name).map_err(no_proxy)?;
         if let Some((proxy, _)) = &proxy {
             let limit = || {
-                let config = self.store().proxies().ok();
+                let config = self.store().shared_proxies().ok();
                 config.and_then(|config| Some(config.find(&proxy.id)?.logins_per_minute)).unwrap_or(0)
             };
             self.pool.login_turn(&proxy.id, limit, queued).await;
@@ -167,9 +167,7 @@ impl Shared {
         let (password, shared_secret, token) = {
             let store = self.store();
             let broken = |error: store::Error| refuse(error.to_string());
-            let account =
-                store.accounts().map_err(broken)?.into_iter().find(|account| account.key() == account_key(name));
-            let account = match account {
+            let account = match store.account(name).map_err(broken)? {
                 None if typed.is_empty() => return Err(refuse("账号不在名单里".to_owned())),
                 account => account.unwrap_or_default(),
             };

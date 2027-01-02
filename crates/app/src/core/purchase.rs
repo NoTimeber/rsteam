@@ -484,10 +484,7 @@ impl Desk for Shared {
 
     fn payer(&self, name: &str) -> Payer {
         let key = account_key(name);
-        let accounts = self.store().accounts().unwrap_or_default();
-        let Some(account) = accounts.into_iter().find(|account| account.key() == key) else {
-            return Payer::default();
-        };
+        let Some(account) = self.store().account(name).ok().flatten() else { return Payer::default() };
         let login = self.facts().get(&key).map(|facts| facts.login_country.clone()).unwrap_or_default();
         // 「EU」只是从欧元猜的,知道登录地区就用登录地区
         let country = if account.country.is_empty() || (account.country == "EU" && !login.is_empty()) {

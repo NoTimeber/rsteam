@@ -31,8 +31,7 @@ impl Shared {
             if session.cookie_header.is_empty() && !online::is_live(self, name) {
                 return Err("这个账号没有网页会话，先登录一次再读".to_owned());
             }
-            let accounts = store.accounts().map_err(|error| error.to_string())?;
-            accounts.into_iter().find(|account| account.key() == key).and_then(|account| account.currency)
+            store.account(key).map_err(|error| error.to_string())?.and_then(|account| account.currency)
         };
         let session = self.web_session(name).await?;
         let proxy = self.web_proxy(name).await?;

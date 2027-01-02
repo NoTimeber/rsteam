@@ -2,6 +2,7 @@
 //! JSON 结构和 Node 版相同(version 2)。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -563,9 +564,18 @@ fn parse_line(line: &str, template: &Proxy) -> Result<Proxy> {
 
 impl Store {
     pub fn proxies(&self) -> Result<Config> {
-        let Some(sealed) = self.setting::<String>(SETTING)? else { return Ok(Config::default()) };
-        if sealed.is_empty() {
-            return Ok(Config::default());
+        self.shared_proxies().map(Arc::unwrap_or_clone)
+    }
+
+    /// 同 [`Self::proxies`],只看不改时用。存的没变就用上次解开的。
+    pub fn shared_proxies(&self) -> Result<Arc<Config>> {
+        let Some(sealed) = self.setting::<String>(SETTING)?.filter(|sealed| !sealed.is_empty()) else {
+            return Ok(Arc::default());
+        };
+        if let Some((known, config)) = &*self.opened_proxies.borrow()
+            && *known == sealed
+        {
+            return Ok(Arc::clone(config));
         }
         let value: serde_json::Value = serde_json::from_str(&self.vault.decrypt(&sealed, PURPOSE)?)?;
         if value.get("version").and_then(serde_json::Value::as_u64) != Some(u64::from(VERSION)) {
@@ -573,6 +583,8 @@ impl Store {
         }
         let mut config: Config = serde_json::from_value(value)?;
         config.tidy();
+        let config = Arc::new(config);
+        *self.opened_proxies.borrow_mut() = Some((sealed, Arc::clone(&config)));
         Ok(config)
     }
 
@@ -854,5 +866,20 @@ mod tests {
                 prop_assert_eq!((&one.host, one.port, &one.username, &one.password), (&host, port, &user, &word));
             }
         }
+    }
+
+    /// 记住的代理配置不会过时:别处改了、读不出来了都看得到。
+    #[test]
+    fn opened_proxies_are_never_stale() {
+        let store = Store::in_memory().unwrap();
+        store.set_proxies(&with("1.1.1.1:80")).unwrap();
+        let first = store.shared_proxies().unwrap();
+        assert!(Arc::ptr_eq(&first, &store.shared_proxies().unwrap()), "没变就不用再解一次");
+        store.set_proxies(&with("2.2.2.2:80")).unwrap();
+        assert_eq!(store.shared_proxies().unwrap().proxies[0].host, "2.2.2.2");
+        store.set_setting(SETTING, &"v1.坏的").unwrap();
+        assert!(store.shared_proxies().is_err() && store.proxies().is_err());
+        store.set_setting(SETTING, &"").unwrap();
+        assert!(store.shared_proxies().unwrap().proxies.is_empty());
     }
 }

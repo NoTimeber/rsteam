@@ -1,8 +1,10 @@
 //! 打开数据库、执行迁移、读写 settings 表。
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -10,6 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::proxies::Config;
 use crate::schema::MIGRATIONS;
 use crate::vault::Vault;
 use crate::{Error, Result};
@@ -21,6 +24,8 @@ const KEY_FILE: &str = "master.key";
 pub struct Store {
     pub(crate) db: Connection,
     pub(crate) vault: Vault,
+    /// 上次解开的代理配置,和它解开之前的样子
+    pub(crate) opened_proxies: RefCell<Option<(String, Arc<Config>)>>,
 }
 
 pub(crate) fn now_iso() -> String {
@@ -52,7 +57,7 @@ impl Store {
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
         db.pragma_update(None, "foreign_keys", "ON")?;
-        let store = Self { db, vault };
+        let store = Self { db, vault, opened_proxies: RefCell::default() };
         store.migrate()?;
         match store.setting::<String>(KEY_ID)? {
             Some(id) if id != store.vault.key_id() => return Err(Error::WrongMasterKey),
