@@ -592,7 +592,9 @@ impl Store {
         let mut config = config.clone();
         config.tidy();
         let sealed = self.vault.encrypt(&serde_json::to_string(&config)?, PURPOSE)?;
-        self.set_setting(SETTING, &sealed)
+        self.set_setting(SETTING, &sealed)?;
+        *self.opened_proxies.borrow_mut() = Some((sealed, Arc::new(config)));
+        Ok(())
     }
 }
 
@@ -877,6 +879,15 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &store.shared_proxies().unwrap()), "没变就不用再解一次");
         store.set_proxies(&with("2.2.2.2:80")).unwrap();
         assert_eq!(store.shared_proxies().unwrap().proxies[0].host, "2.2.2.2");
+        // 刚存时记住的,和重新解开的是一回事
+        let text = |config: &Config| serde_json::to_string(config).unwrap();
+        let mut config = with("3.3.3.3:80\n4.4.4.4:80");
+        let id = config.proxies[0].id.clone();
+        config.distribute(&["a".to_owned(), "b".to_owned()], &[id, "没有".to_owned()]).unwrap();
+        store.set_proxies(&config).unwrap();
+        let kept = text(&store.shared_proxies().unwrap());
+        *store.opened_proxies.borrow_mut() = None;
+        assert_eq!(kept, text(&store.shared_proxies().unwrap()));
         store.set_setting(SETTING, &"v1.坏的").unwrap();
         assert!(store.shared_proxies().is_err() && store.proxies().is_err());
         store.set_setting(SETTING, &"").unwrap();
