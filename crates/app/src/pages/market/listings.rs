@@ -58,9 +58,7 @@ fn totals<'l>(listings: impl Iterator<Item = &'l Listing>) -> Vec<(i64, i64, i64
 
 impl ListingsTab {
     pub fn handle(&mut self, event: MarketEvent, cx: &mut Cx<'_>) {
-        let name = |key: &str| {
-            cx.data.rows.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| row.name.clone())
-        };
+        let name = |key: &str| cx.data.name_of(key);
         match event {
             MarketEvent::Listings(key, result) => {
                 self.loading.remove(&key);
@@ -177,8 +175,7 @@ impl ListingsTab {
     }
 
     fn list(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>) {
-        let name =
-            |key: &str| cx.data.rows.iter().find(|row| row.key == key).map_or(key.to_owned(), |row| row.name.clone());
+        let name = |key: &str| cx.data.name_of(key);
         let mut accounts = vec![(None, "全部账号".to_owned())];
         accounts.extend(self.found.keys().map(|key| (Some(key.clone()), name(key))));
         if self.account.as_ref().is_some_and(|key| !self.found.contains_key(key)) {

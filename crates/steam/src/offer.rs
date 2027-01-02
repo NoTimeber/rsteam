@@ -5,7 +5,7 @@ use serde_json::Value;
 use url::form_urlencoded::Serializer;
 
 use crate::transport::Proxy;
-use crate::web;
+use crate::web::{self, cookie, text};
 
 const COMMUNITY: &str = "https://steamcommunity.com";
 const API: &str = "https://api.steampowered.com";
@@ -67,19 +67,6 @@ pub struct Offers {
     cookie: String,
     session_id: String,
     access_token: String,
-}
-
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.trim().to_owned(),
-        Value::Number(number) => number.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn cookie<'c>(header: &'c str, name: &str) -> &'c str {
-    let found = header.split(';').find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='));
-    found.unwrap_or_default()
 }
 
 impl Offer {

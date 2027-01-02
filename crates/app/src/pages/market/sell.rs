@@ -136,7 +136,7 @@ impl SellTab {
         });
         cx.log.push(Level::Info, format!("上架结束：{}", self.summary()));
         // 库存变了
-        if let Some(row) = cx.data.rows.iter().find(|row| row.key == self.account) {
+        if let Some(row) = cx.data.row(&self.account) {
             let name = row.name.clone();
             self.load(cx, &name);
         }

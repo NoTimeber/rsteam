@@ -145,7 +145,7 @@ impl HistoryPanel {
         let reading = self.readings.entry(key.to_owned()).or_default();
         reading.loading = false;
         reading.finished_at = Some(Local::now());
-        let name = cx.data.rows.iter().find(|row| row.key == key).map_or(key, |row| &row.name);
+        let name = cx.data.name_of(key);
         match result {
             Ok(truncated) => {
                 reading.truncated = truncated;

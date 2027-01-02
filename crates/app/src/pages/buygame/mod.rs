@@ -8,7 +8,6 @@ use store::{UnsurePayment, account_key};
 
 use super::picker::{AccountPicker, Choice};
 use super::{Cx, icon_button};
-use crate::core::Status;
 use crate::core::buygame::{GameEvent, Progress, Region, State};
 use crate::log::Level;
 use crate::money;
@@ -166,8 +165,7 @@ impl Default for BuyGamePage {
 }
 
 fn seats(cx: &Cx<'_>) -> Vec<Seat> {
-    let online = cx.data.rows.iter().filter(|row| *cx.status(&row.key) == Status::Online);
-    online
+    cx.online()
         .map(|row| Seat { key: row.key.clone(), name: row.name.clone(), currency: row.currency, balance: row.balance })
         .collect()
 }
@@ -381,7 +379,7 @@ impl BuyGamePage {
     fn run(&mut self, cx: &mut Cx<'_>, accounts: Vec<(String, i64)>, ids: Vec<u32>) {
         let line = |(name, _): &(String, i64)| {
             let key = account_key(name);
-            let currency = cx.data.rows.iter().find(|row| row.key == key).and_then(|row| row.currency);
+            let currency = cx.data.row(&key).and_then(|row| row.currency);
             Line { key, name: name.clone(), currency, progress: Progress::new(State::Queued) }
         };
         self.task = Some(Task { threads: self.threads, lines: accounts.iter().map(line).collect() });
@@ -423,21 +421,8 @@ impl BuyGamePage {
                 if seats.is_empty() {
                     return log_in_first(ui, cx);
                 }
-                let choices = seats.iter().map(|seat| Choice {
-                    key: seat.key.clone(),
-                    name: seat.name.clone(),
-                    note: seat.note(),
-                    locked: "",
-                    kind: 0,
-                });
-                let choices: Vec<Choice> = choices.collect();
-                self.picker.show(ui, cx, &mut self.selected, &choices, "请选择在线账户");
-                if ui.button("全选").small().ghost().clicked() {
-                    self.selected = seats.iter().map(|seat| seat.key.clone()).collect();
-                }
-                if ui.button("清空选择").small().ghost().disabled(self.selected.is_empty()).clicked() {
-                    self.selected.clear();
-                }
+                let choices = seats.iter().map(|seat| Choice::new(&seat.key, &seat.name, seat.note())).collect();
+                self.picker.show_online(ui, cx, &mut self.selected, choices);
             });
             let picked: Vec<Seat> =
                 self.selected.iter().filter_map(|key| seats.iter().find(|seat| seat.key == *key)).cloned().collect();

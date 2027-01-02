@@ -46,6 +46,10 @@ impl Cx<'_> {
         self.statuses.get(key).unwrap_or(&Status::Offline)
     }
 
+    pub fn online(&self) -> impl Iterator<Item = &Row> {
+        self.data.rows.iter().filter(|row| *self.status(&row.key) == Status::Online)
+    }
+
     /// 不在线的一律算没连。
     pub fn gc(&self, key: &str) -> Gc {
         let online = *self.status(key) == Status::Online;

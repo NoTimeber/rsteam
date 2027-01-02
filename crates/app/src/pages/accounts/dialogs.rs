@@ -178,7 +178,7 @@ impl AccountsPage {
                 })
             }
             Format::List => {
-                let find = |key: &String| cx.data.rows.iter().find(|row| row.key == *key);
+                let find = |key: &String| cx.data.row(key);
                 let rows: Vec<_> = keys.iter().filter_map(find).map(|row| export_row(cx, row)).collect();
                 std::fs::write(path, accounts_to_csv(&rows))
                     .map(|()| format!("已导出 {} 个账户的列表（不含密码和密钥）", rows.len()))

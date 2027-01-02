@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use reqwest::header::{LOCATION, SET_COOKIE};
+use reqwest::header::LOCATION;
 use reqwest::{Client, Method};
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -23,7 +23,7 @@ use url::form_urlencoded::Serializer;
 
 use crate::totp;
 use crate::transport::Proxy;
-use crate::web;
+use crate::web::{self, Cookies};
 
 const REDIRECTS: usize = 5;
 /// 付款后查几次结果,之间等多久;再查时少查几次
@@ -89,7 +89,7 @@ pub(crate) struct Sites {
 pub struct Checkout {
     pub(crate) client: Client,
     pub(crate) sites: Sites,
-    cookies: Vec<(String, String)>,
+    cookies: Cookies,
     poll_gap: Duration,
 }
 
@@ -228,27 +228,15 @@ impl Checkout {
             checkout: "https://checkout.steampowered.com".to_owned(),
         };
         let client = web::client(proxy).map_err(|error| web::explain(&error))?;
-        let mut checkout = Self { client, sites, cookies: Vec::new(), poll_gap: POLL_GAP };
-        cookie_header.split(';').for_each(|pair| checkout.put_cookie(pair));
-        Ok(checkout)
-    }
-
-    fn put_cookie(&mut self, pair: &str) {
-        let Some((name, value)) = pair.split_once('=') else { return };
-        let (name, value) = (name.trim(), value.trim().to_owned());
-        match self.cookies.iter_mut().find(|(known, _)| known == name) {
-            Some((_, old)) => *old = value,
-            None => self.cookies.push((name.to_owned(), value)),
-        }
+        Ok(Self { client, sites, cookies: Cookies::new(cookie_header), poll_gap: POLL_GAP })
     }
 
     pub(crate) fn cookie_header(&self) -> String {
-        let cookies: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
-        cookies.join("; ")
+        self.cookies.header()
     }
 
     pub(crate) fn cookie(&self, name: &str) -> &str {
-        self.cookies.iter().find(|(known, _)| known == name).map_or("", |(_, value)| value)
+        self.cookies.get(name).unwrap_or_default()
     }
 
     async fn ask(&self, method: Method, url: &str, form: Option<String>, referer: &str) -> reqwest::Result<Reply> {
@@ -303,11 +291,7 @@ impl Checkout {
             let request = self.client.get(url.clone()).header("Accept", "application/json, text/plain, */*");
             let reply = request.header("Cookie", self.cookie_header()).send().await;
             let reply = reply.map_err(|error| web::explain(&error))?;
-            for cookie in reply.headers().get_all(SET_COOKIE) {
-                if let Ok(cookie) = cookie.to_str() {
-                    self.put_cookie(cookie.split(';').next().unwrap_or_default());
-                }
-            }
+            self.cookies.learn(reply.headers());
             let status = reply.status();
             if status.is_redirection() {
                 let to = reply.headers().get(LOCATION).and_then(|to| to.to_str().ok()).unwrap_or_default();
@@ -897,7 +881,7 @@ mod tests {
         let new = steam(&[]).await;
         let seen = Arc::clone(&new.seen);
         let mut fresh = new.checkout;
-        fresh.put_cookie("sessionid=sid-2");
+        fresh.cookies.put("sessionid=sid-2");
         let (checkout, token) = old.checkout.sign_in(async |_| Some(fresh)).await.unwrap();
         assert_eq!(token, "TOKEN");
         let prepared = checkout.prepare(&token, &order(1499)).await.unwrap();

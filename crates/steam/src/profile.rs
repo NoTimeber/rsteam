@@ -84,7 +84,7 @@ struct Reply {
 
 impl Editor {
     pub fn new(proxy: Option<&Proxy>, steam_id: &str, cookie: &str) -> Result<Self, ProfileError> {
-        let session_id = cookie.split(';').find_map(|pair| pair.trim().strip_prefix("sessionid=")).unwrap_or_default();
+        let session_id = web::cookie(cookie, "sessionid");
         if steam_id.is_empty() || session_id.is_empty() {
             return Err(ProfileError::NeedLogin);
         }

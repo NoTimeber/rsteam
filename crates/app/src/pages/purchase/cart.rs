@@ -62,6 +62,18 @@ pub(super) fn right(ui: &mut Ui<'_>, width: f32, content: impl FnOnce(&mut Ui<'_
     ui.row().w(width).justify_end().children(content);
 }
 
+/// 购物车的表头:账户名、这几列、行尾的按钮。
+pub(super) fn cart_head(ui: &mut Ui<'_>, columns: &[(&str, f32)], tail: f32) {
+    line(ui).children(|ui| {
+        ui.text("账户名").text_sm().muted().w_fill();
+        for (title, width) in columns {
+            right(ui, *width, |ui| drop(ui.text(title).text_sm().muted()));
+        }
+        ui.row().w(tail).children(|_| {});
+    });
+    ui.separator();
+}
+
 /// 确认框里的话。
 fn spell(carts: &[Cart], game: Game) -> String {
     let count: u32 = carts.iter().map(|cart| units(&cart.goods)).sum();
@@ -161,23 +173,11 @@ impl CartPanel {
         if seats.is_empty() {
             return log_in_first(ui, cx);
         }
-        let choices = seats.iter().map(|seat| Choice {
-            key: seat.key.clone(),
-            name: seat.name.clone(),
-            note: format!("余额 {}", seat.balance_text()),
-            locked: "",
-            kind: 0,
-        });
-        let choices: Vec<Choice> = choices.collect();
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            self.picker.show(ui, cx, selected, &choices, "请选择在线账户");
-            if ui.button("全选").small().ghost().clicked() {
-                *selected = seats.iter().map(|seat| seat.key.clone()).collect();
-            }
-            if ui.button("清空选择").small().ghost().disabled(selected.is_empty()).clicked() {
-                selected.clear();
-            }
-        });
+        let choices = seats
+            .iter()
+            .map(|seat| Choice::new(&seat.key, &seat.name, format!("余额 {}", seat.balance_text())))
+            .collect();
+        ui.row().w_fill().gap(6).items_center().children(|ui| self.picker.show_online(ui, cx, selected, choices));
         if filled.is_empty() {
             return;
         }
@@ -215,14 +215,7 @@ impl CartPanel {
                 rows.extend((0..carts.get(&seat.key).map_or(0, Vec::len)).map(|one| (seat, Some(one))));
             }
         }
-        line(ui).children(|ui| {
-            ui.text("账户名").text_sm().muted().w_fill();
-            for (title, width) in [("余额", MONEY), ("消耗余额", MONEY), ("件数", UNITS)] {
-                right(ui, width, |ui| drop(ui.text(title).text_sm().muted()));
-            }
-            ui.row().w(CLEAR).children(|_| {});
-        });
-        ui.separator();
+        cart_head(ui, &[("余额", MONEY), ("消耗余额", MONEY), ("件数", UNITS)], CLEAR);
         let theme = ui.theme();
         let mut clear = None;
         let mut change = None;

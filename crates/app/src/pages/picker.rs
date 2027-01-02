@@ -26,6 +26,13 @@ pub struct Choice {
     pub kind: i64,
 }
 
+impl Choice {
+    /// 随便选的。
+    pub fn new(key: &str, name: &str, note: String) -> Self {
+        Self { key: key.to_owned(), name: name.to_owned(), note, locked: "", kind: 0 }
+    }
+}
+
 #[derive(Default)]
 pub struct AccountPicker {
     search: String,
@@ -93,6 +100,17 @@ impl AccountPicker {
         }
         let width = trigger.rect().w.max(300.0);
         ui.popover(&trigger).w(width).children(|ui| self.list(ui, cx, picked, choices));
+    }
+
+    /// 选在线账户,后面带「全选」「清空选择」;放在一行里。
+    pub fn show_online(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, picked: &mut Vec<String>, choices: Vec<Choice>) {
+        self.show(ui, cx, picked, &choices, "请选择在线账户");
+        if ui.button("全选").small().ghost().clicked() {
+            *picked = choices.into_iter().map(|choice| choice.key).collect();
+        }
+        if ui.button("清空选择").small().ghost().disabled(picked.is_empty()).clicked() {
+            picked.clear();
+        }
     }
 
     /// 账户分组,点一下整组勾选。数字是选了几个、能选几个。

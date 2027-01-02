@@ -249,7 +249,7 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
 
-        /// 目录服务不管前几次回不回,同一批里谁都最多等 8 秒,而且都拿得到服务器(46a3a2c 之前每个账号各等一次)。
+        /// 目录服务不管前几次回不回,同一批里谁都最多等 8 秒,而且都拿得到服务器(add022d 之前每个账号各等一次)。
         #[test]
         fn nobody_waits_longer_than_one_lookup(silent in 0..6_u32, delays in proptest::collection::vec(0..120_u64, 1..12)) {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();

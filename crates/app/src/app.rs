@@ -2261,7 +2261,7 @@ mod tests {
         let mut app = ToolApp::new(Store::open(&home));
         time("读整份名单", 20, || app.core.snapshot().unwrap());
         time("看一个账号的详情", 20, || app.core.detail("user0250").unwrap());
-        app.core.speed(&names, &|what, times, run| time(what, times, run));
+        app.core.speed(&names, |what, times, run| time(what, times, run));
         for name in &names {
             app.statuses.insert(name.clone(), Status::Online);
         }

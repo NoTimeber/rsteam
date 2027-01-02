@@ -7,7 +7,7 @@ pub(crate) mod parse;
 
 use std::time::Duration;
 
-use reqwest::header::{LOCATION, SET_COOKIE};
+use reqwest::header::LOCATION;
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
 use tokio::time::sleep;
@@ -15,7 +15,7 @@ use url::Url;
 use url::form_urlencoded::Serializer;
 
 use crate::transport::Proxy;
-use crate::web;
+use crate::web::{self, Cookies};
 use parse::{Cursor, Hints};
 pub use parse::{Entry, Kind, Money};
 
@@ -100,7 +100,7 @@ async fn read_from(
     on_page(parse::entries(&html, hints));
     let mut cursor = parse::page_cursor(&html);
     // 防跨站的串,要和 cookie 里的一样
-    let session_id = store.cookie("sessionid").map(str::to_owned).or_else(|| parse::session_id(&html));
+    let session_id = store.cookies.get("sessionid").map(str::to_owned).or_else(|| parse::session_id(&html));
     let session_id = session_id.unwrap_or_default();
     let mut seen = Vec::new();
     let mut pages = 1;
@@ -149,29 +149,14 @@ fn failed(label: &str, reason: impl Into<String>, retryable: bool) -> HistoryErr
 struct StorePages {
     client: Client,
     base: Url,
-    cookies: Vec<(String, String)>,
+    cookies: Cookies,
 }
 
 impl StorePages {
     fn new(base: &str, access: &Access<'_>) -> Result<Self, HistoryError> {
         let client = web::client(access.proxy).map_err(|error| failed("商店", web::explain(&error), false))?;
         let base = Url::parse(base).map_err(|error| failed("商店", error.to_string(), false))?;
-        let mut pages = Self { client, base, cookies: Vec::new() };
-        access.cookie_header.split(';').for_each(|pair| pages.put_cookie(pair));
-        Ok(pages)
-    }
-
-    fn put_cookie(&mut self, pair: &str) {
-        let Some((name, value)) = pair.split_once('=') else { return };
-        let (name, value) = (name.trim(), value.trim().to_owned());
-        match self.cookies.iter_mut().find(|(known, _)| known == name) {
-            Some((_, old)) => *old = value,
-            None => self.cookies.push((name.to_owned(), value)),
-        }
-    }
-
-    fn cookie(&self, name: &str) -> Option<&str> {
-        self.cookies.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
+        Ok(Self { client, base, cookies: Cookies::new(access.cookie_header) })
     }
 
     async fn page(&mut self, path: &str, label: &str) -> Result<String, HistoryError> {
@@ -202,12 +187,11 @@ impl StorePages {
         let bad = |error: url::ParseError| failed(label, error.to_string(), false);
         let mut url = self.base.join(path).map_err(bad)?;
         for _ in 0..REDIRECTS {
-            let cookies: Vec<String> = self.cookies.iter().map(|(name, value)| format!("{name}={value}")).collect();
             let mut request = self
                 .client
                 .request(method.clone(), url.clone())
                 .header("Accept-Language", "en-US,en;q=0.9")
-                .header("Cookie", cookies.join("; "));
+                .header("Cookie", self.cookies.header());
             request = match &form {
                 Some(form) => request
                     .header("Accept", "application/json, text/javascript, */*; q=0.01")
@@ -219,11 +203,7 @@ impl StorePages {
                 None => request.header("Accept", "text/html,application/xhtml+xml"),
             };
             let reply = request.send().await.map_err(|error| failed(label, web::explain(&error), true))?;
-            for cookie in reply.headers().get_all(SET_COOKIE) {
-                if let Ok(cookie) = cookie.to_str() {
-                    self.put_cookie(cookie.split(';').next().unwrap_or_default());
-                }
-            }
+            self.cookies.learn(reply.headers());
             let status = reply.status();
             if status.is_redirection() {
                 let to = reply.headers().get(LOCATION).and_then(|to| to.to_str().ok()).unwrap_or_default();

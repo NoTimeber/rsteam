@@ -15,9 +15,9 @@ use cpui::{IconName, Ui};
 
 use super::Cx;
 use super::inventory::fetch_icons;
+use crate::core::Event;
 use crate::core::inventory::Icons;
 use crate::core::market::MarketEvent;
-use crate::core::{Event, Status};
 use crate::money;
 use buy::BuyTab;
 use deals::DealsTab;
@@ -69,8 +69,7 @@ impl Seat {
 }
 
 fn seats(cx: &Cx<'_>) -> Vec<Seat> {
-    let online = cx.data.rows.iter().filter(|row| *cx.status(&row.key) == Status::Online);
-    online
+    cx.online()
         .map(|row| Seat {
             key: row.key.clone(),
             name: row.name.clone(),

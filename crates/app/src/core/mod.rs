@@ -191,6 +191,17 @@ pub struct Snapshot {
     pub proxies: Config,
 }
 
+impl Snapshot {
+    pub fn row(&self, key: &str) -> Option<&Row> {
+        self.rows.iter().find(|row| row.key == key)
+    }
+
+    /// 账号名;不在名单里就用键。
+    pub fn name_of(&self, key: &str) -> String {
+        self.row(key).map_or(key, |row| &row.name).to_owned()
+    }
+}
+
 /// 后台任务共用的部分。
 pub(crate) struct Shared {
     store: Mutex<Store>,
@@ -538,7 +549,7 @@ impl Core {
     }
 
     /// 量后台常做的事,见 app.rs 的 `speed`。
-    pub fn speed(&self, names: &[String], time: &dyn Fn(&str, u32, &mut dyn FnMut())) {
+    pub fn speed(&self, names: &[String], time: impl Fn(&str, u32, &mut dyn FnMut())) {
         let shared = &self.shared;
         time("500 个账号各挑一次代理", 1, &mut || {
             names.iter().for_each(|name| drop(shared.proxy_for(name).unwrap()));

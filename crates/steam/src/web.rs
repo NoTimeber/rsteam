@@ -2,9 +2,11 @@
 
 use std::time::{Duration, Instant};
 
+use reqwest::header::{HeaderMap, SET_COOKIE};
 use reqwest::redirect::Policy;
 use reqwest::{Client, ClientBuilder, StatusCode};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::totp;
 use crate::transport::{Proxy, REACH_TIMEOUT, Scheme};
@@ -18,6 +20,61 @@ const IP_URLS: [&str; 2] = ["https://ipinfo.io/json", "https://api.ipify.org?for
 const TIME_URL: &str = "https://api.steampowered.com/ITwoFactorService/QueryTime/v1/";
 
 const COMMUNITY_URL: &str = "https://steamcommunity.com/robots.txt";
+
+/// 自己攒的 cookie:商店会在跳转时补发,后面的请求要带上。
+#[derive(Default)]
+pub(crate) struct Cookies(Vec<(String, String)>);
+
+impl Cookies {
+    pub fn new(header: &str) -> Self {
+        let mut cookies = Self::default();
+        header.split(';').for_each(|pair| cookies.put(pair));
+        cookies
+    }
+
+    pub fn put(&mut self, pair: &str) {
+        let Some((name, value)) = pair.split_once('=') else { return };
+        let (name, value) = (name.trim(), value.trim().to_owned());
+        match self.0.iter_mut().find(|(known, _)| known == name) {
+            Some((_, old)) => *old = value,
+            None => self.0.push((name.to_owned(), value)),
+        }
+    }
+
+    /// 收下回复里补发的。
+    pub fn learn(&mut self, headers: &HeaderMap) {
+        for cookie in headers.get_all(SET_COOKIE).iter().filter_map(|cookie| cookie.to_str().ok()) {
+            self.put(cookie.split(';').next().unwrap_or_default());
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.0.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
+    }
+
+    pub fn header(&self) -> String {
+        self.0.iter().map(|(name, value)| format!("{name}={value}")).collect::<Vec<_>>().join("; ")
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// cookie 请求头里的一个值;没有为空。
+pub(crate) fn cookie<'c>(header: &'c str, name: &str) -> &'c str {
+    let found = header.split(';').find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='));
+    found.unwrap_or_default()
+}
+
+/// Steam 的编号、文字有时是数字有时是字符串;都不是为空。
+pub(crate) fn text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.trim().to_owned(),
+        Value::Number(number) => number.to_string(),
+        _ => String::new(),
+    }
+}
 
 /// 一个网页客户端;不自动跟着跳转(被带去登录页要能看出来)。
 pub fn client(proxy: Option<&Proxy>) -> reqwest::Result<Client> {

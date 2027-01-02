@@ -197,7 +197,7 @@ impl AccountsPage {
     fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, act: &mut Option<Act>) {
         let view = self.view.clone();
         let group = if let View::Group(id) = &view { cx.group_name(id).to_owned() } else { String::new() };
-        let account = |key: &str| cx.data.rows.iter().find(|row| row.key == key).cloned().unwrap_or_default();
+        let account = |key: &str| cx.data.row(key).cloned().unwrap_or_default();
         let account = if let View::Account(key) = &view { account(key) } else { Row::default() };
         ui.row().w_fill().gap(8).items_end().children(|ui| {
             ui.column().gap(2).children(|ui| {

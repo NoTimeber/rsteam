@@ -213,9 +213,7 @@ fn spell(bid: &Bid, seats: &[&Seat], fill: bool, threads: usize) -> String {
 
 impl BuyTab {
     pub fn handle(&mut self, event: MarketEvent, cx: &mut Cx<'_>) {
-        let name = |key: &str| {
-            cx.data.rows.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| row.name.clone())
-        };
+        let name = |key: &str| cx.data.name_of(key);
         match event {
             MarketEvent::Found(text, result) => self.search.put(text, result),
             MarketEvent::Orders(key, result) => {

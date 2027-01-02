@@ -13,8 +13,8 @@ use steam::gc::Game;
 use store::UnsurePayment;
 
 use super::Cx;
+use crate::core::Gc;
 use crate::core::purchase::{Catalog, PurchaseEvent, Rates};
-use crate::core::{Gc, Status};
 use crate::log::Level;
 use crate::money;
 use cart::CartPanel;
@@ -43,8 +43,7 @@ impl Seat {
 }
 
 fn seats(cx: &Cx<'_>) -> Vec<Seat> {
-    let online = cx.data.rows.iter().filter(|row| *cx.status(&row.key) == Status::Online);
-    online
+    cx.online()
         .map(|row| Seat {
             key: row.key.clone(),
             name: row.name.clone(),

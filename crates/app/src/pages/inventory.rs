@@ -96,7 +96,7 @@ impl InventoryPage {
                 self.loading = false;
                 self.detail = Default::default();
                 self.shown = None;
-                let name = cx.data.rows.iter().find(|row| row.key == key).map_or(key.as_str(), |row| &row.name);
+                let name = cx.data.name_of(&key);
                 match result {
                     Ok(items) => {
                         if self.asked {
@@ -116,7 +116,7 @@ impl InventoryPage {
     }
 
     fn load(&mut self, cx: &mut Cx<'_>, asked: bool) {
-        let Some(row) = cx.data.rows.iter().find(|row| row.key == self.selected) else { return };
+        let Some(row) = cx.data.row(&self.selected) else { return };
         let name = row.name.clone();
         (self.loading, self.asked) = (true, asked);
         self.error.clear();
@@ -347,7 +347,7 @@ impl InventoryPage {
         let (cell, at) = &mut self.detail;
         let Some(item) = cell.get(*at).and_then(|at| loaded.items.get(*at)) else { return };
         let about = &item.about;
-        let steam_id = cx.data.rows.iter().find(|row| row.key == self.selected).map_or("", |row| &row.steam_id);
+        let steam_id = cx.data.row(&self.selected).map_or("", |row| &row.steam_id);
         ui.dialog("item").title("物品详情").children(|ui| {
             ui.row().w(464).gap(14).items_center().children(|ui| {
                 picture(ui, item, &self.icons, PICTURE, 104.0);

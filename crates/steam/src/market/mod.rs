@@ -16,7 +16,7 @@ use serde_json::Value;
 use url::form_urlencoded::Serializer;
 
 use crate::transport::Proxy;
-use crate::web;
+use crate::web::{self, text};
 pub use deals::{Deal, DealKind, DealPage};
 pub use names::Product;
 pub use quote::{Level, Point, Quote, Region};
@@ -115,14 +115,6 @@ fn count(value: &Value) -> u32 {
     number(value).and_then(|value| value.try_into().ok()).unwrap_or(0)
 }
 
-fn text(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.trim().to_owned(),
-        Value::Number(number) => number.to_string(),
-        _ => String::new(),
-    }
-}
-
 /// 有的字段是 true / false,有的是 1 / 0。
 fn is_true(value: &Value) -> bool {
     value.as_bool().unwrap_or_else(|| number(value).is_some_and(|value| value != 0))
@@ -172,7 +164,7 @@ impl Goods {
 
 impl Market {
     pub fn new(proxy: Option<&Proxy>, steam_id: &str, cookie: &str) -> Result<Self, MarketError> {
-        let session_id = cookie.split(';').find_map(|pair| pair.trim().strip_prefix("sessionid=")).unwrap_or_default();
+        let session_id = web::cookie(cookie, "sessionid");
         if steam_id.is_empty() || session_id.is_empty() {
             return Err(MarketError::NeedLogin);
         }

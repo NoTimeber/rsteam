@@ -102,7 +102,7 @@ impl DetailView {
     }
 
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>, key: &str, act: &mut Option<Act>) {
-        let Some(row) = cx.data.rows.iter().find(|row| row.key == key) else { return };
+        let Some(row) = cx.data.row(key) else { return };
         let count = cx.log.about(&row.name).count();
         let log = if count == 0 { "日志".to_owned() } else { format!("日志 {count}") };
         ui.tabs(&mut self.log, &[(false, "概览".to_owned()), (true, log)]).line();

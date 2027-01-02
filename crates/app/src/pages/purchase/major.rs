@@ -10,7 +10,7 @@ use steam::gc::Game;
 use steam::shop::major::{MAX_REDEEM, NAME, Redemption, StickerPrice, Tokens};
 use store::{Outcome, RedemptionRecord, UnsurePayment, account_key};
 
-use super::cart::right;
+use super::cart::{cart_head, right};
 use super::tasks::badge;
 use super::{ROW, Seat, arrow, line, list_height};
 use crate::core::Gc;
@@ -149,9 +149,7 @@ impl MajorSheet {
     }
 
     pub fn handle(&mut self, event: PurchaseEvent, cx: &mut Cx<'_>) {
-        let name = |key: &str| {
-            cx.data.rows.iter().find(|row| row.key == key).map_or_else(|| key.to_owned(), |row| row.name.clone())
-        };
+        let name = |key: &str| cx.data.name_of(key);
         let mut problem = None;
         match event {
             PurchaseEvent::Tokens(key, tokens) => {
@@ -489,23 +487,17 @@ impl MajorSheet {
         if seats.is_empty() {
             return log_in_first(ui, cx);
         }
-        let choices = seats.iter().map(|seat| Choice {
-            key: seat.key.clone(),
-            name: seat.name.clone(),
-            note: self.balance(seat).map_or_else(|| "没读余额".to_owned(), |left| format!("{left} 枚")),
-            locked: "",
-            kind: 0,
-        });
-        let choices: Vec<Choice> = choices.collect();
-        ui.row().w_fill().gap(6).items_center().children(|ui| {
-            self.picker.show(ui, cx, selected, &choices, "请选择在线账户");
-            if ui.button("全选").small().ghost().clicked() {
-                *selected = seats.iter().map(|seat| seat.key.clone()).collect();
-            }
-            if ui.button("清空选择").small().ghost().disabled(selected.is_empty()).clicked() {
-                selected.clear();
-            }
-        });
+        let choices = seats
+            .iter()
+            .map(|seat| {
+                Choice::new(
+                    &seat.key,
+                    &seat.name,
+                    self.balance(seat).map_or_else(|| "没读余额".to_owned(), |left| format!("{left} 枚")),
+                )
+            })
+            .collect();
+        ui.row().w_fill().gap(6).items_center().children(|ui| self.picker.show_online(ui, cx, selected, choices));
         if !picked.is_empty() {
             ui.column().w_fill().children(|ui| self.table(ui, &picked));
             self.summary(ui, &filled);
@@ -546,14 +538,7 @@ impl MajorSheet {
                 rows.extend((0..self.carts.get(&seat.key).map_or(0, Vec::len)).map(|at| (*seat, Row::Pick(at))));
             }
         }
-        line(ui).children(|ui| {
-            ui.text("账户名").text_sm().muted().w_fill();
-            for (title, width) in [("余额(枚)", COUNT), ("要花(枚)", COUNT), ("张数", UNITS)] {
-                right(ui, width, |ui| drop(ui.text(title).text_sm().muted()));
-            }
-            ui.row().w(CLEAR).children(|_| {});
-        });
-        ui.separator();
+        cart_head(ui, &[("余额(枚)", COUNT), ("要花(枚)", COUNT), ("张数", UNITS)], CLEAR);
         let theme = ui.theme();
         let running = self.running();
         let (mut toggled, mut clear, mut change, mut activate) = (None, None, None, None);
