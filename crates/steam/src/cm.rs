@@ -245,4 +245,34 @@ mod tests {
         sleep(Duration::from_secs(20)).await;
         assert_eq!(pick_from(cache, found("unused:443")).await.unwrap(), ["new:443"]);
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+
+        /// 目录服务不管前几次回不回,同一批里谁都最多等 8 秒,而且都拿得到服务器(46a3a2c 之前每个账号各等一次)。
+        #[test]
+        fn nobody_waits_longer_than_one_lookup(silent in 0..6_u32, delays in proptest::collection::vec(0..120_u64, 1..12)) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            let waits = runtime.block_on(async {
+                let (cache, asked) = (cache(), Arc::new(AtomicU32::new(0)));
+                let pick = async |delay| {
+                    sleep(Duration::from_secs(delay)).await;
+                    let (asked, started) = (Arc::clone(&asked), Instant::now());
+                    let discover = move || {
+                        let nth = asked.fetch_add(1, Relaxed);
+                        async move {
+                            if nth < silent {
+                                sleep(DISCOVER_TIMEOUT * 9).await;
+                            }
+                            Ok(one("found:443"))
+                        }
+                    };
+                    assert!(!pick_from(cache, discover).await.unwrap().is_empty());
+                    started.elapsed()
+                };
+                futures_util::future::join_all(delays.iter().map(|delay| pick(*delay))).await
+            });
+            proptest::prop_assert!(waits.iter().all(|wait| *wait <= DISCOVER_TIMEOUT + Duration::from_millis(5)), "{waits:?}");
+        }
+    }
 }

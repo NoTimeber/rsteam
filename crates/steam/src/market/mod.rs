@@ -326,4 +326,18 @@ pub(crate) mod tests {
         assert!(error.ends_with("没有提交"), "{error}");
         assert!(Market::new(None, "1", "steamLoginSecure=x").is_err(), "没有 sessionid 什么都做不了");
     }
+
+    proptest::proptest! {
+        /// 看不懂的回应不当成登录失效(网页版 eb11193):只有 401 或登录页才是。
+        #[test]
+        fn odd_replies_do_not_log_anyone_out(status in 200..600_u16, body in proptest::string::string_regex("[a-z <>{}\"]{0,40}").unwrap()) {
+            let reply = Reply { status: StatusCode::from_u16(status).unwrap(), text: body.clone() };
+            match reply.json() {
+                Err(MarketError::NeedLogin) => proptest::prop_assert!(status == 401 || body.contains("<title")),
+                Err(MarketError::RateLimited) => proptest::prop_assert_eq!(status, 429),
+                Ok(_) => { let found = body.contains(['{', '[']); proptest::prop_assert!(found) },
+                Err(_) => proptest::prop_assert!(status != 401 && status != 429),
+            }
+        }
+    }
 }

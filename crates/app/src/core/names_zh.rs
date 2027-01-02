@@ -121,3 +121,17 @@ pub(super) fn summary(maker: &mut Maker) -> String {
         _ => format!("玩了{}小时，还是{}", (2 + maker.dice.below(48)) * 100, maker.pick(&list(STATES))),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 能拼出来的每一个名字都查:正好五个字,两半之间没有同一个字时才会用(0ee857a、47478c3)。
+    #[test]
+    fn every_possible_name_has_five_letters() {
+        for (first, last) in DOUBLED.iter().chain(&FLAVORED) {
+            assert!(list(first).iter().all(|word| word.chars().count() == 2), "{first}");
+            assert!(list(last).iter().all(|word| word.chars().count() == 3), "{last}");
+        }
+    }
+}

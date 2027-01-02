@@ -107,6 +107,11 @@ impl AccountsPage {
     }
 
     #[cfg(test)]
+    pub fn pick_all(&mut self, keys: &[String]) {
+        self.table.picked = keys.iter().cloned().collect();
+    }
+
+    #[cfg(test)]
     pub fn exporting(&self) -> &[String] {
         &self.export.keys
     }

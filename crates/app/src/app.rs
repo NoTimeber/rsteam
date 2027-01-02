@@ -131,6 +131,21 @@ impl ToolApp {
         self.log.push(level, text);
     }
 
+    /// 收下后台送来的。数据都是先存好再送来的,所以名单变了几次都只要读一次、处理一次。
+    fn receive(&mut self) {
+        let mut changed = false;
+        let events = self.core.drain();
+        if events.iter().any(|event| matches!(event, Event::Changed | Event::Checked(_))) {
+            self.reload();
+        }
+        for event in events {
+            let again = matches!(event, Event::Changed) && std::mem::replace(&mut changed, true);
+            if !again {
+                self.handle(event);
+            }
+        }
+    }
+
     fn handle(&mut self, event: Event) {
         match event {
             Event::ProbeFinished(result) => {
@@ -160,17 +175,13 @@ impl ToolApp {
             }
             Event::Changed => {
                 self.accounts.changed();
-                self.reload();
                 let Self { core, data, statuses, gcs, go, log, uu, purchase, .. } = self;
                 let cx = &mut Cx { core, data, statuses, gcs, go, log };
                 uu.changed(cx);
                 purchase.changed(cx);
             }
             Event::Session => self.accounts.changed(),
-            Event::Checked(id) => {
-                self.proxies.checked(&id);
-                self.reload();
-            }
+            Event::Checked(id) => self.proxies.checked(&id),
             Event::Icon(url, bitmap) => {
                 let Self { core, data, statuses, gcs, go, log, inventory, market, .. } = self;
                 let mut cx = Cx { core, data, statuses, gcs, go, log };
@@ -435,9 +446,7 @@ impl App for ToolApp {
             ui.open_dialog(dialog);
         }
         self.core.set_waker(|| ui.waker());
-        for event in self.core.drain() {
-            self.handle(event);
-        }
+        self.receive();
         // 数据打不开时先留着旧版,可能要换回去
         if !std::mem::replace(&mut self.shown, true) && self.broken.is_none() {
             self.core.tidy_update();
@@ -477,9 +486,7 @@ impl App for ToolApp {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if self.closing.finished(&self.core) {
             // 最后的结果先收下,有的收到时才存盘
-            for event in self.core.drain() {
-                self.handle(event);
-            }
+            self.receive();
             app.quit();
         }
         if app.windows().is_empty() {
@@ -1841,7 +1848,7 @@ mod tests {
         assert_eq!(window.app.purchase.unsure_count(), 1);
         let waiting = window.shot("purchase-unsure");
         window.app.core.store().update_wallet("demo_user01", true, Some(30.0), Some(23)).unwrap();
-        window.app.handle(Event::Changed);
+        window.app.core.pretend(Event::Changed);
         window.settle();
         assert!(waiting != window.shot("purchase-unsure-pushed"), "推来的余额要显示出来");
         window.click(SUBMIT.0, SUBMIT.1);
@@ -2206,5 +2213,70 @@ mod tests {
         let closed = window.shot("settings-dark");
         window.click(SIZE.0 - 42.0, SIZE.1 - 42.0);
         assert!(closed != window.shot("log-dark"));
+    }
+
+    /// 量一量常做的事要多久,数据是假的。`cargo test --release speed -- --ignored --nocapture`。
+    #[test]
+    #[ignore = "量耗时,不判断对错"]
+    fn speed() {
+        use std::time::Instant;
+        const ACCOUNTS: usize = 500;
+        fn time<T>(what: &str, times: u32, mut run: impl FnMut() -> T) {
+            let started = Instant::now();
+            for _ in 0..times {
+                std::hint::black_box(run());
+            }
+            println!("{what}: {:.3} 毫秒", started.elapsed().as_secs_f64() * 1000.0 / f64::from(times));
+        }
+        let home = std::env::temp_dir().join(format!("steam-tools-speed-{}", std::process::id()));
+        let store = Store::open(&home).unwrap();
+        let text: String = (0..ACCOUNTS).map(|at| format!("user{at:04}----密码{at}\n")).collect();
+        let items = store::parse_accounts_text(&text).unwrap();
+        time("导入 500 个账号", 1, || store.import_accounts(&items, "test").unwrap());
+        let mafile = |at: usize| {
+            serde_json::json!({
+                "account_name": format!("user{at:04}"), "shared_secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                "identity_secret": "AAAAAAAAAAAAAAAAAAAAAAAAAAA=", "device_id": "android:0000", "uri": "x".repeat(700),
+                "Session": {"SteamID": 76_561_190_000_000_000_u64 + at as u64, "RefreshToken": "t".repeat(500)},
+            })
+        };
+        time("导入 500 个 maFile", 1, || {
+            (0..ACCOUNTS).for_each(|at| store.import_mafile(&format!("user{at:04}"), &mafile(at)).unwrap());
+        });
+        time("导入 100 个新账号的 maFile", 1, || {
+            (0..100).for_each(|at| store.import_mafile(&format!("fresh{at}"), &mafile(at)).unwrap());
+        });
+        let fresh: Vec<String> = (0..100).map(|at| format!("fresh{at}")).collect();
+        store.remove_accounts(&fresh).unwrap();
+        let mut config = store.proxies().unwrap();
+        let lines: String = (0..500).map(|at| format!("10.0.{}.{}:8000:user:word{at}\n", at / 250, at % 250)).collect();
+        time("导入 500 个代理", 1, || config.import(&lines, &Proxy::default()).unwrap());
+        let names: Vec<String> = (0..ACCOUNTS).map(|at| format!("user{at:04}")).collect();
+        let ids: Vec<String> = config.proxies.iter().map(|one| one.id.clone()).collect();
+        time("把代理分给 500 个账号", 1, || config.distribute(&names, &ids).unwrap());
+        store.set_proxies(&config).unwrap();
+        drop(store);
+
+        time("打开数据", 5, || Store::open(&home).unwrap());
+        let mut app = ToolApp::new(Store::open(&home));
+        time("读整份名单", 20, || app.core.snapshot().unwrap());
+        time("看一个账号的详情", 20, || app.core.detail("user0250").unwrap());
+        app.core.speed(&names, &|what, times, run| time(what, times, run));
+        for name in &names {
+            app.statuses.insert(name.clone(), Status::Online);
+        }
+        let mut window = Window::new(app, Theme::light());
+        time("画一遍账户页", 50, || window.context.frame(&mut window.target, &mut window.app));
+        window.app.accounts.pick_all(&names);
+        time("画一遍账户页,全选", 50, || window.context.frame(&mut window.target, &mut window.app));
+        window.app.accounts.pick_all(&[]);
+        let events = |window: &mut Window, make: &dyn Fn(&str) -> Event| {
+            names.iter().for_each(|name| window.app.core.pretend(make(name)));
+            window.context.frame(&mut window.target, &mut window.app);
+        };
+        time("500 个账号同时有变化", 1, || events(&mut window, &|_| Event::Changed));
+        time("500 个代理检测完", 1, || events(&mut window, &|name| Event::Checked(name.to_owned())));
+        drop(window);
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

@@ -259,4 +259,52 @@ mod tests {
         let text = accounts_to_csv(&[row]);
         assert!(text.ends_with("\r\n1,'=cmd,\"a,b\",在线,,CN,1.50,CNY\r\n"));
     }
+
+    use proptest::prelude::*;
+
+    /// (账号, 密码, 密钥)。NewAccount 故意不能打印,免得密码进日志
+    fn login() -> impl Strategy<Value = (String, String, String)> {
+        let secret = prop_oneof![Just(String::new()), "[A-Za-z0-9+/]{27}="];
+        // 账号首尾不带空格,密码里什么都可能有(换行另见 quoted_line_breaks_are_normalized)
+        ("[a-zA-Z0-9_,\"=+@-]{1,12}", "[ -~密码，]{0,12}[!-~密]", secret)
+    }
+
+    proptest! {
+        /// 导出再导入,一个字都不变(65d7a21)。
+        #[test]
+        fn any_logins_survive_the_round_trip(mut logins in prop::collection::vec(login(), 1..12)) {
+            let mut seen = std::collections::HashSet::new();
+            logins.retain(|one| seen.insert(account_key(&one.0)));
+            let logins: Vec<NewAccount> = logins
+                .into_iter()
+                .map(|(name, password, shared_secret)| NewAccount { name, password, shared_secret })
+                .collect();
+            let back = parse_accounts_csv(&logins_to_csv(&logins)).unwrap();
+            prop_assert!(back == logins);
+        }
+
+        /// 什么内容都不会让它崩溃,报错里也没有文件内容。
+        #[test]
+        fn any_text_is_read_or_refused(rows in prop::collection::vec("[a-c\",\r\n ]{0,8}", 0..8)) {
+            let text = format!("username,password,sharedSecret\n{}SEKRET", rows.join("\n"));
+            if let Err(error) = parse_accounts_csv(&text) {
+                prop_assert!(!error.to_string().contains("SEKRET"));
+            }
+        }
+
+        /// Excel 不会把导出的格子当公式。
+        #[test]
+        fn no_cell_starts_a_formula(text in "[=+@\t\r\n\",a-]{0,8}") {
+            let cell = text_cell(&text);
+            let seen = cell.strip_prefix('"').unwrap_or(&cell);
+            prop_assert!(!seen.starts_with(['=', '+', '-', '@', '\t', '\r']), "{cell:?}");
+        }
+    }
+
+    /// 现状:密码里的回车换行导回来会变成换行。Steam 密码里打不出换行,所以只记下来。
+    #[test]
+    fn quoted_line_breaks_are_normalized() {
+        let login = NewAccount { name: "a".into(), password: "x\r\ny".into(), shared_secret: String::new() };
+        assert_eq!(parse_accounts_csv(&logins_to_csv(&[login])).unwrap()[0].password, "x\ny");
+    }
 }

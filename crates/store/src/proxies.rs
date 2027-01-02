@@ -2,6 +2,7 @@
 //! JSON 结构和 Node 版相同(version 2)。
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -563,9 +564,18 @@ fn parse_line(line: &str, template: &Proxy) -> Result<Proxy> {
 
 impl Store {
     pub fn proxies(&self) -> Result<Config> {
-        let Some(sealed) = self.setting::<String>(SETTING)? else { return Ok(Config::default()) };
-        if sealed.is_empty() {
-            return Ok(Config::default());
+        self.shared_proxies().map(Arc::unwrap_or_clone)
+    }
+
+    /// 同 [`Self::proxies`],只看不改时用。存的没变就用上次解开的。
+    pub fn shared_proxies(&self) -> Result<Arc<Config>> {
+        let Some(sealed) = self.setting::<String>(SETTING)?.filter(|sealed| !sealed.is_empty()) else {
+            return Ok(Arc::default());
+        };
+        if let Some((known, config)) = &*self.opened_proxies.borrow()
+            && *known == sealed
+        {
+            return Ok(Arc::clone(config));
         }
         let value: serde_json::Value = serde_json::from_str(&self.vault.decrypt(&sealed, PURPOSE)?)?;
         if value.get("version").and_then(serde_json::Value::as_u64) != Some(u64::from(VERSION)) {
@@ -573,6 +583,8 @@ impl Store {
         }
         let mut config: Config = serde_json::from_value(value)?;
         config.tidy();
+        let config = Arc::new(config);
+        *self.opened_proxies.borrow_mut() = Some((sealed, Arc::clone(&config)));
         Ok(config)
     }
 
@@ -580,7 +592,9 @@ impl Store {
         let mut config = config.clone();
         config.tidy();
         let sealed = self.vault.encrypt(&serde_json::to_string(&config)?, PURPOSE)?;
-        self.set_setting(SETTING, &sealed)
+        self.set_setting(SETTING, &sealed)?;
+        *self.opened_proxies.borrow_mut() = Some((sealed, Arc::new(config)));
+        Ok(())
     }
 }
 
@@ -747,5 +761,136 @@ mod tests {
         assert_eq!(back.proxies[0].group_ids.len(), 1);
         assert_eq!(back.proxies[0].protocol, Protocol::Socks5);
         assert!(matches!(back.candidates("x", "g"), Candidates::Proxies(list) if list.len() == 1));
+    }
+
+    use proptest::prelude::*;
+
+    /// 随机的一步操作:(做什么, 代理, 代理组, 账号)
+    type Step = (u8, usize, usize, usize);
+
+    fn walk(config: &mut Config, (what, proxy, group, account): Step) {
+        let names = ["alice", "bob", "carol"];
+        let name = vec![names[account].to_owned()];
+        let proxy_id = config.proxies.get(proxy).map(|one| one.id.clone());
+        let group_id = config.groups.get(group).map(|one| one.id.clone());
+        let bind = |proxy: Option<String>, group: Option<String>| Binding::Bind {
+            proxy_ids: proxy.into_iter().collect(),
+            group_ids: group.into_iter().collect(),
+        };
+        match what {
+            0 | 1 => {
+                let line = format!("10.0.0.{proxy}:80");
+                let template = Proxy { group_ids: group_id.into_iter().collect(), ..Proxy::default() };
+                config.import(&line, &template).unwrap();
+            }
+            2 => config.remove_proxies(&proxy_id.into_iter().collect()),
+            3 => drop(config.save_group("", &format!("组{group}"), "")),
+            4 => config.remove_group(&group_id.unwrap_or_default()),
+            5 => config.bind(&name, Some(&bind(proxy_id, None))),
+            6 => config.bind(&name, Some(&bind(None, group_id))),
+            7 => config.bind(&name, Some(&Binding::Direct)),
+            8 => config.bind(&name, None),
+            9 => config.link_account_group("g", group_id.into_iter().collect()),
+            10 => {
+                if let Some(one) = config.proxies.get_mut(proxy) {
+                    one.enabled = !one.enabled;
+                }
+            }
+            _ => drop(config.distribute(&name, &proxy_id.into_iter().collect::<Vec<_>>())),
+        }
+    }
+
+    proptest! {
+        /// 加过代理以后,除非用户自己选了直连,哪个账号都不会直连;
+        /// 指定过代理的账号,代理删光了也不会改用别的(40e170f、3f58e63)。
+        #[test]
+        fn nobody_goes_direct_by_accident(
+            steps in prop::collection::vec((0..12_u8, 0..4_usize, 0..3_usize, 0..3_usize), 0..40),
+        ) {
+            let mut config = Config::default();
+            let mut used = false;
+            for step in steps {
+                walk(&mut config, step);
+                used |= !config.proxies.is_empty();
+                prop_assert_eq!(config.used(), used);
+                for (name, group) in [("alice", ""), ("bob", "g"), ("carol", "")] {
+                    let binding = config.accounts.get(name);
+                    let linked = config.account_groups.contains_key(group);
+                    match config.candidates(name, group) {
+                        Candidates::Direct => prop_assert!(!used || binding == Some(&Binding::Direct)),
+                        Candidates::Proxies(list) => {
+                            prop_assert!(!list.is_empty() && list.iter().all(|one| one.enabled));
+                            prop_assert!(binding != Some(&Binding::Direct));
+                            if let Some(Binding::Bind { proxy_ids, group_ids }) = binding {
+                                let allowed = |one: &&Proxy| {
+                                    proxy_ids.contains(&one.id)
+                                        || one.group_ids.iter().any(|id| {
+                                            group_ids.contains(id)
+                                                || config.account_groups.get(group).is_some_and(|all| all.contains(id))
+                                        })
+                                };
+                                prop_assert!(list.iter().all(allowed), "用了没指定的代理");
+                            } else if !linked {
+                                // 别的账号单独绑的代理不在公共池里
+                                let pinned = config.pinned();
+                                prop_assert!(list.iter().all(|one| !pinned.contains(one.id.as_str())));
+                            }
+                        }
+                        Candidates::PoolEmpty => prop_assert!(used && binding.is_none() && !linked),
+                        Candidates::Gone | Candidates::Refused(_) => prop_assert!(binding.is_some() || linked),
+                    }
+                }
+            }
+        }
+
+        /// 平均分:每个代理分到的账号数最多差一个。
+        #[test]
+        fn sharing_out_is_even(accounts in 1..40_usize, count in 1..12_usize) {
+            let lines: Vec<String> = (0..count).map(|at| format!("10.0.0.{at}:80")).collect();
+            let mut config = with(&lines.join("\n"));
+            let ids: Vec<String> = config.proxies.iter().map(|one| one.id.clone()).collect();
+            let names: Vec<String> = (0..accounts).map(|at| format!("user{at}")).collect();
+            config.distribute(&names, &ids).unwrap();
+            let load = |id: &String| {
+                let bound = config.accounts.values();
+                bound.filter(|one| matches!(one, Binding::Bind { proxy_ids, .. } if proxy_ids.contains(id))).count()
+            };
+            let loads: Vec<usize> = ids.iter().map(load).collect();
+            prop_assert_eq!(loads.iter().sum::<usize>(), accounts);
+            prop_assert!(loads.iter().max().unwrap() - loads.iter().min().unwrap() <= 1);
+        }
+
+        /// 存了再读,一模一样。
+        #[test]
+        fn a_line_keeps_its_parts(host in "[a-z]{1,8}\\.com", port in 1..=u16::MAX, user in "[a-z0-9-]{1,8}", word in "[a-zA-Z0-9]{1,8}") {
+            for line in [format!("{host}:{port}:{user}:{word}"), format!("http://{user}:{word}@{host}:{port}")] {
+                let one = with(&line).proxies.remove(0);
+                prop_assert_eq!((&one.host, one.port, &one.username, &one.password), (&host, port, &user, &word));
+            }
+        }
+    }
+
+    /// 记住的代理配置不会过时:别处改了、读不出来了都看得到。
+    #[test]
+    fn opened_proxies_are_never_stale() {
+        let store = Store::in_memory().unwrap();
+        store.set_proxies(&with("1.1.1.1:80")).unwrap();
+        let first = store.shared_proxies().unwrap();
+        assert!(Arc::ptr_eq(&first, &store.shared_proxies().unwrap()), "没变就不用再解一次");
+        store.set_proxies(&with("2.2.2.2:80")).unwrap();
+        assert_eq!(store.shared_proxies().unwrap().proxies[0].host, "2.2.2.2");
+        // 刚存时记住的,和重新解开的是一回事
+        let text = |config: &Config| serde_json::to_string(config).unwrap();
+        let mut config = with("3.3.3.3:80\n4.4.4.4:80");
+        let id = config.proxies[0].id.clone();
+        config.distribute(&["a".to_owned(), "b".to_owned()], &[id, "没有".to_owned()]).unwrap();
+        store.set_proxies(&config).unwrap();
+        let kept = text(&store.shared_proxies().unwrap());
+        *store.opened_proxies.borrow_mut() = None;
+        assert_eq!(kept, text(&store.shared_proxies().unwrap()));
+        store.set_setting(SETTING, &"v1.坏的").unwrap();
+        assert!(store.shared_proxies().is_err() && store.proxies().is_err());
+        store.set_setting(SETTING, &"").unwrap();
+        assert!(store.shared_proxies().unwrap().proxies.is_empty());
     }
 }

@@ -536,4 +536,36 @@ mod tests {
         assert_eq!(read("data/steam-tools.db"), "数据");
         fs::remove_dir_all(&folder).unwrap();
     }
+
+    proptest::proptest! {
+        /// 不管正在运行的是哪一份,算出来的都是同样两个文件名(59c4cec)。
+        #[test]
+        fn names_do_not_drift(stem in "[a-zA-Z0-9工具箱 ._-]{1,12}") {
+            let pair = names(&Path::new("C:/x").join(format!("{stem}.exe")));
+            proptest::prop_assert_eq!(&names(&pair.0), &pair);
+            proptest::prop_assert_eq!(&names(&pair.1), &pair);
+            proptest::prop_assert!(pair.0 != pair.1);
+        }
+
+        /// 只会更新到更新的、传完了的、有校验值的里面最新的那个,绝不降级。
+        #[test]
+        fn updates_only_go_forward(
+            list in proptest::collection::vec((0..3_u32, 0..3_u32, 0..3_u32, 0..4_u8), 0..8), now in (0..3_u32, 0..3_u32, 0..3_u32),
+        ) {
+            let current = Version(now.0, now.1, now.2);
+            let releases = list.iter().map(|(a, b, c, flaw)| {
+                let mut one = release(&format!("v{a}.{b}.{c}"), "");
+                match flaw {
+                    1 => one["draft"] = json!(true),
+                    2 => one["assets"][0]["state"] = json!("starter"),
+                    3 => one["assets"][0]["digest"] = Value::Null,
+                    _ => {}
+                }
+                one
+            });
+            let found = pick_from(Value::Array(releases.collect()), &format!("{}.{}.{}", now.0, now.1, now.2));
+            let good = list.iter().filter(|one| one.3 == 0).map(|one| Version(one.0, one.1, one.2));
+            proptest::prop_assert_eq!(found.map(|one| one.version), good.filter(|version| *version > current).max());
+        }
+    }
 }

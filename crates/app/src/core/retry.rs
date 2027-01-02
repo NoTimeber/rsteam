@@ -252,4 +252,31 @@ mod tests {
         assert!(times[9] - times[0] <= EARLY_MIN + TURN_GAP * 10, "{times:?}");
         assert!(limited >= 7100 + LIMITED.as_secs(), "{limited}");
     }
+
+    proptest::proptest! {
+        /// 连上过的账号碰到网络问题永远不放弃;等待时间越来越长,最多 10 分钟(1341b4e)。
+        #[test]
+        fn network_trouble_never_ends_a_session(failures in 1..300_usize, replaced: bool) {
+            let comeback = Comeback::default();
+            let mut retry = Retry::new(&comeback);
+            retry.connected();
+            let mut last = Duration::ZERO;
+            for _ in 0..failures {
+                let Next::Wait(pause) = retry.failed(FailKind::Network, replaced) else { panic!("不该停") };
+                proptest::prop_assert!(pause.time >= last && pause.time <= RECONNECT_MAX);
+                last = pause.time;
+            }
+        }
+    }
+
+    /// 等待时间对所有失败次数都在 5 秒到 10 分钟之间,而且只增不减:第 5 次起固定是 10 分钟,前面的逐个查。
+    #[test]
+    fn delays_are_bounded_for_every_count() {
+        let mut last = Duration::ZERO;
+        for failures in (0..100).chain([1 << 20, u32::MAX]) {
+            let delay = reconnect_delay(failures);
+            assert!(delay >= last && (RECONNECT_FIRST..=RECONNECT_MAX).contains(&delay), "{failures}");
+            last = delay;
+        }
+    }
 }

@@ -125,3 +125,23 @@ fn parse_entry(bytes: &[u8]) -> protobuf::Result<PriceEntry> {
     }
     Ok(entry)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    proptest::proptest! {
+        /// 印花编号和商店里的键来回都对得上。
+        #[test]
+        fn sticker_keys_come_back(sticker: u32) {
+            let entry = PriceEntry { key: sticker_key(sticker), ..PriceEntry::default() };
+            proptest::prop_assert_eq!(entry.sticker_id(), Some(sticker));
+        }
+
+        /// 随便什么字节都不会让它崩溃。
+        #[test]
+        fn garbage_is_refused_quietly(bytes in proptest::collection::vec(0..=255_u8, 0..64)) {
+            let _ = (ShopSubscribe::parse(&bytes), parse_price_sheet(&bytes));
+        }
+    }
+}

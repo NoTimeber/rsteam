@@ -54,4 +54,26 @@ mod tests {
             assert!(buyer_pays(receive_from(buyer).unwrap()) <= buyer);
         }
     }
+
+    /// 证明(对所有 1 ≤ r < 2^52):整数转 f64 不丢,乘正数、取大、向下取整都不会让大的变小,所以两项手续费
+    /// 随 r 不减,`buyer_pays` 每加 1 分至少多 1 分,严格递增。于是 `receive_from` 的两个循环停下时,
+    /// `buyer_pays(r) ≤ 买家付 < buyer_pays(r + 1)`,这样的 r 只有一个。下面把常见的范围全部算一遍核对。
+    #[test]
+    fn fees_only_grow() {
+        let mut last = buyer_pays(0);
+        for receive in 1..=2_000_000 {
+            let pays = buyer_pays(receive);
+            assert!(pays > last, "{receive}");
+            last = pays;
+        }
+    }
+
+    proptest::proptest! {
+        /// 再大的价钱也给出最多能到手的那个数。
+        #[test]
+        fn sellers_get_the_most_possible(buyer in MIN_BUYER..(1_i64 << 50)) {
+            let receive = receive_from(buyer).unwrap();
+            proptest::prop_assert!(receive >= 1 && buyer_pays(receive) <= buyer && buyer < buyer_pays(receive + 1));
+        }
+    }
 }

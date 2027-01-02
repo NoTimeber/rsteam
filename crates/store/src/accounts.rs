@@ -1,7 +1,5 @@
 //! 账号名单。
 
-use std::collections::HashMap;
-
 use rusqlite::{Row, params};
 
 use crate::db::now_iso;
@@ -99,85 +97,55 @@ impl Store {
         })
     }
 
+    /// 名单里的一个账号;没有是 `None`。
+    pub fn account(&self, name: &str) -> Result<Option<Account>> {
+        let mut statement = self.db.prepare_cached("SELECT * FROM accounts WHERE account_key = ?")?;
+        let mut rows = statement.query([account_key(name)])?;
+        rows.next()?.map(|row| self.account_of(row)).transpose()
+    }
+
     /// 按账号名合并:已有的只更新填了的密码 / 密钥,新的加到最后。返回 (新增, 更新)。
     pub fn import_accounts(&self, items: &[NewAccount], source: &str) -> Result<(usize, usize)> {
-        let mut accounts = self.accounts()?;
-        let mut index: HashMap<String, usize> =
-            accounts.iter().enumerate().map(|(position, account)| (account.key(), position)).collect();
+        self.transaction(|| self.merge_accounts(items, source))
+    }
+
+    pub(crate) fn merge_accounts(&self, items: &[NewAccount], source: &str) -> Result<(usize, usize)> {
         let (mut added, mut updated) = (0, 0);
+        let mut position: i64 =
+            self.db.query_row("SELECT COALESCE(MAX(position), -1) + 1 FROM accounts", [], |row| row.get(0))?;
         for item in items {
             let key = account_key(&item.name);
             if key.is_empty() {
                 continue;
             }
-            let position = match index.get(&key) {
-                Some(&position) => {
-                    updated += 1;
-                    position
-                }
-                None => {
-                    added += 1;
-                    accounts.push(Account {
-                        name: item.name.trim().to_owned(),
-                        source: source.to_owned(),
-                        ..Account::default()
-                    });
-                    index.insert(key, accounts.len() - 1);
-                    accounts.len() - 1
-                }
-            };
-            let account = &mut accounts[position];
-            if !item.password.is_empty() {
-                account.password.clone_from(&item.password);
+            let (password, secret) =
+                (self.seal(&item.password, PASSWORD)?, self.seal(&item.shared_secret, SHARED_SECRET)?);
+            let known = self
+                .db
+                .prepare_cached(
+                    "UPDATE accounts SET password = COALESCE(?, password),
+                        shared_secret = COALESCE(?, shared_secret), updated_at = ? WHERE account_key = ?",
+                )?
+                .execute(params![password, secret, now_iso(), key])?;
+            if known > 0 {
+                updated += 1;
+                continue;
             }
-            if !item.shared_secret.is_empty() {
-                account.shared_secret.clone_from(&item.shared_secret);
-            }
+            self.db
+                .prepare_cached(
+                    "INSERT INTO accounts (account_key, account_name, position, password, shared_secret, source,
+                        updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                )?
+                .execute(params![key, item.name.trim(), position, password, secret, source, now_iso()])?;
+            (added, position) = (added + 1, position + 1);
         }
-        self.transaction(|| self.write_accounts(&accounts))?;
+        self.set_setting(INITIALIZED, &true)?;
         Ok((added, updated))
     }
 
-    pub(crate) fn write_accounts(&self, accounts: &[Account]) -> Result<()> {
-        self.db.execute("DELETE FROM accounts", [])?;
-        for (position, account) in accounts.iter().enumerate() {
-            self.insert_account(account, position)?;
-        }
-        self.set_setting(INITIALIZED, &true)
-    }
-
-    fn insert_account(&self, account: &Account, position: usize) -> Result<()> {
-        let seal = |value: &str, purpose: &str| -> Result<Option<String>> {
-            if value.is_empty() { Ok(None) } else { self.vault.encrypt(value, purpose).map(Some) }
-        };
-        self.db
-            .prepare_cached(
-                "INSERT INTO accounts (
-                    account_key, account_name, position, client_id, password, shared_secret, two_factor_code,
-                    remember, has_mafile, steam_id, country, balance, currency, has_wallet, active_game, source,
-                    updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )?
-            .execute(params![
-                account.key(),
-                account.name,
-                position as i64,
-                account.client_id,
-                seal(&account.password, PASSWORD)?,
-                seal(&account.shared_secret, SHARED_SECRET)?,
-                seal(&account.two_factor_code, TWO_FACTOR)?,
-                account.remember,
-                account.has_mafile,
-                account.steam_id,
-                account.country,
-                account.balance,
-                account.currency,
-                account.has_wallet,
-                account.active_game,
-                account.source,
-                now_iso(),
-            ])?;
-        Ok(())
+    /// 空的存成 NULL。
+    fn seal(&self, value: &str, purpose: &str) -> Result<Option<String>> {
+        if value.is_empty() { Ok(None) } else { self.vault.encrypt(value, purpose).map(Some) }
     }
 
     /// 登录后更新账号的资料;空的 steam_id / country 不覆盖。
@@ -259,5 +227,50 @@ mod tests {
         assert!(raw.starts_with("v1."), "密码要加密存");
         store.remove_accounts(&["alice".into()]).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 2);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        /// 分几次导入和对照的做法一样:顺序不变,没填的不盖掉,大小写算同一个。
+        #[test]
+        fn importing_matches_a_simple_model(
+            rounds in proptest::collection::vec(proptest::collection::vec((0..5_usize, "[xy]{0,2}", "[pq]{0,1}"), 0..5), 1..5),
+        ) {
+            const NAMES: [&str; 5] = ["Alice", "bob", "ALICE", " carol ", " "];
+            let store = Store::in_memory().unwrap();
+            let mut model: Vec<(String, String, String)> = Vec::new();
+            for round in rounds {
+                let known = model.len();
+                let item = |(name, password, secret): &(usize, String, String)| NewAccount {
+                    name: NAMES[*name].into(),
+                    password: password.clone(),
+                    shared_secret: secret.clone(),
+                };
+                let items: Vec<NewAccount> = round.iter().map(item).collect();
+                for one in items.iter().filter(|one| !one.name.trim().is_empty()) {
+                    let at = model.iter().position(|row| account_key(&row.0) == account_key(&one.name));
+                    let at = at.unwrap_or_else(|| {
+                        model.push((one.name.trim().to_owned(), String::new(), String::new()));
+                        model.len() - 1
+                    });
+                    if !one.password.is_empty() {
+                        model[at].1.clone_from(&one.password);
+                    }
+                    if !one.shared_secret.is_empty() {
+                        model[at].2.clone_from(&one.shared_secret);
+                    }
+                }
+                let valid = items.iter().filter(|one| !one.name.trim().is_empty()).count();
+                let added = model.len() - known;
+                proptest::prop_assert_eq!(store.import_accounts(&items, "test").unwrap(), (added, valid - added));
+                let rows = store.accounts().unwrap().into_iter().map(|one| (one.name, one.password, one.shared_secret));
+                proptest::prop_assert_eq!(rows.collect::<Vec<_>>(), model.clone());
+            }
+            for row in &model {
+                proptest::prop_assert!(store.account(&row.0.to_uppercase()).unwrap().is_some_and(|one| one.password == row.1));
+            }
+            proptest::prop_assert!(store.account("nobody").unwrap().is_none());
+        }
     }
 }

@@ -185,9 +185,8 @@ impl Shared {
     /// Steam 换了新的登录令牌,旧的可能就不能用了:名单里的账号要存下来。
     fn keep_token(&self, name: &str, steam_id: &str, token: String) {
         let store = self.store();
-        let key = account_key(name);
         let save = || {
-            if !store.accounts()?.iter().any(|account| account.key() == key) {
+            if store.account(name)?.is_none() {
                 return Ok(());
             }
             let mut session = store.session(name)?.unwrap_or_default();
@@ -393,5 +392,42 @@ mod tests {
         assert_eq!((seen[0].0, seen[1].0), (3, 5));
         assert!(seen.iter().all(|(_, state)| matches!(state, State::Failed(why) if why.contains("不在名单里"))));
         assert!(core.unsure_codes().unwrap().is_empty());
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// 同一个码,不管写法、不管从几处一起来,没核实之前只提交一次。
+        #[test]
+        fn a_code_is_submitted_once(writes in proptest::collection::vec(0..4_usize, 1..8), lost: bool) {
+            const WRITTEN: [&str; 4] = ["AAAAA-BBBBB", "aaaaabbbbb", "AAAAA BBBBB", "aAaAa-bbbbb"];
+            let core = Core::new(Store::in_memory().unwrap());
+            let sent = std::cell::Cell::new(0);
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            runtime.block_on(async {
+                let once = |at: usize| core.shared.redeem_once("Fake", WRITTEN[at], async {
+                    sent.set(sent.get() + 1);
+                    sleep(Duration::from_secs(1)).await;
+                    if lost { Redeemed::Unsure("超时".into()) } else { Redeemed::Done { balance: String::new() } }
+                });
+                futures_join(writes.iter().map(|at| once(*at)).collect()).await;
+            });
+            proptest::prop_assert_eq!(sent.get(), 1);
+            proptest::prop_assert_eq!(core.unsure_codes().unwrap().len(), usize::from(lost));
+        }
+    }
+
+    /// 在同一个线程里交替做完所有的。
+    async fn futures_join<F: Future>(all: Vec<F>) {
+        let mut all: Vec<_> = all.into_iter().map(|one| Some(Box::pin(one))).collect();
+        std::future::poll_fn(|cx| {
+            for slot in &mut all {
+                if slot.as_mut().is_some_and(|one| one.as_mut().poll(cx).is_ready()) {
+                    *slot = None;
+                }
+            }
+            if all.iter().all(Option::is_none) { std::task::Poll::Ready(()) } else { std::task::Poll::Pending }
+        })
+        .await;
     }
 }

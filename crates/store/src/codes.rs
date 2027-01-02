@@ -80,4 +80,22 @@ mod tests {
         store.set_setting(KEY, &"坏的").unwrap();
         assert!(store.unsure_codes().is_err(), "读不出来不能当成没有");
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// 同一个码不管怎么写都算同一个:记一条,也删得掉。
+        #[test]
+        fn a_code_is_the_same_however_it_is_written(code in "[A-Z0-9]{15}", lower: bool, sign in "[ -]") {
+            let store = Store::in_memory().unwrap();
+            let other = [&code[..5], &code[5..10], &code[10..]].join(&sign);
+            let other = if lower { other.to_lowercase() } else { other };
+            let one = |code: &str| UnsureCode { code: code.into(), ..UnsureCode::default() };
+            store.save_unsure_code(one(&code)).unwrap();
+            store.save_unsure_code(one(&other)).unwrap();
+            proptest::prop_assert_eq!(store.unsure_codes().unwrap(), [one(&other)]);
+            store.remove_unsure_code(&code).unwrap();
+            proptest::prop_assert!(store.unsure_codes().unwrap().is_empty());
+        }
+    }
 }

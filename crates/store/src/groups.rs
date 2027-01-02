@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::db::now_iso;
 use crate::vault::random;
@@ -47,6 +47,13 @@ impl Store {
         let mut statement = self.db.prepare_cached("SELECT account_key, group_id FROM account_group_members")?;
         let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// 这个账号所在的分组 id;没有为空。
+    pub fn group_of(&self, name: &str) -> Result<String> {
+        let mut statement =
+            self.db.prepare_cached("SELECT group_id FROM account_group_members WHERE account_key = ?")?;
+        Ok(statement.query_row([account_key(name)], |row| row.get(0)).optional()?.unwrap_or_default())
     }
 
     fn free_name(&self, name: &str, except: &str) -> Result<String> {

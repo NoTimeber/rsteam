@@ -91,4 +91,19 @@ mod tests {
         assert_eq!(known.get("7", (0.15, 0.18)), Some(3100));
         assert_eq!((known.get("7", (0.15, 0.21)), known.get("8", (0.15, 0.18))), (None, None));
     }
+
+    proptest::proptest! {
+        /// 挂的价一定是市场上有的,不低于最低价;磨损区间一段比一段宽,都包含这件的磨损。
+        #[test]
+        fn prices_come_from_the_market(prices in proptest::collection::vec(-5..200_000_i64, 0..12), wear in 0.001..1.0_f64) {
+            let real: Vec<i64> = prices.iter().copied().filter(|price| *price > 0).collect();
+            match price_of(&prices) {
+                Some(price) => proptest::prop_assert!(real.contains(&price) && price >= *real.iter().min().unwrap()),
+                None => proptest::prop_assert!(real.is_empty()),
+            }
+            let all = ranges(wear);
+            proptest::prop_assert!(!all.is_empty() && all.iter().all(|(from, to)| *from <= wear && wear < *to));
+            proptest::prop_assert!(all.windows(2).all(|pair| pair[0].0 == pair[1].0 && pair[0].1 < pair[1].1));
+        }
+    }
 }

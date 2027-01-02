@@ -160,10 +160,9 @@ impl Shared {
     }
 
     /// 钱包币种和商店国家;国家不知道就用登录时的,再没有按美国。
-    fn store_region(&self, name: &str) -> (i64, String) {
-        let accounts = self.store().accounts().unwrap_or_default();
+    pub(super) fn store_region(&self, name: &str) -> (i64, String) {
+        let account = self.store().account(name).ok().flatten();
         let key = account_key(name);
-        let account = accounts.into_iter().find(|account| account.key() == key);
         let (currency, country) =
             account.map(|account| (account.currency.unwrap_or(0), account.country)).unwrap_or_default();
         let login = self.facts().get(&key).map(|facts| facts.login_country.clone()).unwrap_or_default();

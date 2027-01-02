@@ -59,21 +59,20 @@ impl Store {
     /// 存 maFile;名单里没有这个账号就加上。
     pub fn import_mafile(&self, name: &str, mafile: &Value) -> Result<()> {
         let secrets = secrets_of(mafile);
-        let known = self.accounts()?.iter().any(|account| account.key() == account_key(name));
-        if !known {
-            let item = crate::NewAccount {
-                name: name.to_owned(),
-                password: String::new(),
-                shared_secret: secrets.shared_secret,
-            };
-            self.import_accounts(&[item], "mafile")?;
-        }
+        let known = self.account(name)?.is_some();
         self.transaction(|| {
+            if !known {
+                let item = crate::NewAccount {
+                    name: name.to_owned(),
+                    password: String::new(),
+                    shared_secret: secrets.shared_secret,
+                };
+                self.merge_accounts(&[item], "mafile")?;
+            }
             self.put_mafile(name, mafile)?;
             self.db.execute("UPDATE accounts SET has_mafile = 1 WHERE account_key = ?", [account_key(name)])?;
-            Ok(())
-        })?;
-        self.update_profile(name, &secrets.steam_id, "")
+            self.update_profile(name, &secrets.steam_id, "")
+        })
     }
 
     pub(crate) fn put_mafile(&self, name: &str, mafile: &Value) -> Result<()> {

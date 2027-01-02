@@ -227,11 +227,10 @@ impl Shared {
     }
 
     /// 代理配置,和这个账号所在的账户分组。
-    fn proxy_config(&self, name: &str) -> Result<(Config, String), String> {
+    fn proxy_config(&self, name: &str) -> Result<(Arc<Config>, String), String> {
         let store = self.store();
-        let config = store.proxies().map_err(|error| error.to_string())?;
-        let mut members = store.group_members().map_err(|error| error.to_string())?;
-        Ok((config, members.remove(&account_key(name)).unwrap_or_default()))
+        let config = store.shared_proxies().map_err(|error| error.to_string())?;
+        Ok((config, store.group_of(name).map_err(|error| error.to_string())?))
     }
 
     /// 这个账号现在该用的代理。
@@ -385,9 +384,7 @@ impl Core {
     /// 名单里没有这个账号时是 `None`。
     pub fn detail(&self, key: &str) -> store::Result<Option<Detail>> {
         let store = self.store();
-        let Some(account) = store.accounts()?.into_iter().find(|account| account.key() == key) else {
-            return Ok(None);
-        };
+        let Some(account) = store.account(key)? else { return Ok(None) };
         let session = store.session(&account.name)?.unwrap_or_default();
         let token = if session.refresh_token.is_empty() {
             store.mafile_secrets(&account.name).ok().flatten().unwrap_or_default().refresh_token
@@ -531,6 +528,28 @@ impl Core {
                 shared.send(Event::Checked(proxy.id));
             });
         }
+    }
+}
+
+#[cfg(test)]
+impl Core {
+    pub fn pretend(&self, event: Event) {
+        self.shared.send(event);
+    }
+
+    /// 量后台常做的事,见 app.rs 的 `speed`。
+    pub fn speed(&self, names: &[String], time: &dyn Fn(&str, u32, &mut dyn FnMut())) {
+        let shared = &self.shared;
+        time("500 个账号各挑一次代理", 1, &mut || {
+            names.iter().for_each(|name| drop(shared.proxy_for(name).unwrap()));
+        });
+        time("查一个账号的钱包币种", 20, &mut || drop(shared.store_region(&names[250])));
+        let (config, tested) = (shared.store().proxies().unwrap(), 50);
+        time("存 50 个代理的检测结果", 1, &mut || {
+            for proxy in &config.proxies[..tested] {
+                shared.save_check(proxy, check_of(Err(String::new()))).unwrap();
+            }
+        });
     }
 }
 

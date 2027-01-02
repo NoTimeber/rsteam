@@ -362,4 +362,22 @@ mod tests {
         }
         assert_eq!(Offers::new(None, "sessionid=x").err(), Some(OfferError::NeedLogin));
     }
+
+    proptest::proptest! {
+        /// 只接受和订单完全对得上的报价(网页版 d79259f):改动任何一处都拒绝。
+        #[test]
+        fn any_difference_is_refused(
+            id in 554..557_u32, account in 37_734_272..37_734_275_u64, state in 1..12_i64, ours: bool,
+            give in proptest::collection::vec((proptest::sample::select(vec![730, 440]), 41..44_u32), 0..3), receive in 0..2_usize,
+        ) {
+            let item = |(app, asset): &(u32, u32)| json!({"appid": app, "assetid": asset.to_string(), "amount": "1"});
+            let raw = json!({
+                "tradeofferid": id.to_string(), "accountid_other": account, "trade_offer_state": state, "is_our_offer": ours,
+                "items_to_give": give.iter().map(item).collect::<Vec<_>>(),
+                "items_to_receive": vec![item(&(730, 9)); receive],
+            });
+            let same = (id, account, state, ours, receive) == (555, 37_734_273, 2, false, 0) && give == [(730, 42)];
+            proptest::prop_assert_eq!(Offer::of(&raw).unwrap().check(&expected()).is_ok(), same);
+        }
+    }
 }

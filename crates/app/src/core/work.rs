@@ -137,4 +137,31 @@ mod tests {
         drop(one);
         assert!(work.close());
     }
+
+    proptest::proptest! {
+        /// 随便怎么开始、做完、关、重开:有活在做就关不上,关上后不开始新的(1b7af41、4800075)。
+        #[test]
+        fn closing_waits_for_everything(steps in proptest::collection::vec(0..5_u8, 0..60)) {
+            let work = Arc::new(Work::default());
+            let (mut running, mut closed) = (Vec::new(), false);
+            for step in steps {
+                match step {
+                    0 | 1 => {
+                        let busy = work.begin(if step == 0 { "买游戏" } else { "上架" });
+                        proptest::prop_assert_eq!(busy.is_some(), !closed);
+                        running.extend(busy);
+                    }
+                    2 => drop(running.pop()),
+                    3 => {
+                        proptest::prop_assert_eq!(work.close(), running.is_empty());
+                        closed |= running.is_empty();
+                    }
+                    _ => {
+                        work.state().closed = false;
+                        closed = false;
+                    }
+                }
+            }
+        }
+    }
 }
