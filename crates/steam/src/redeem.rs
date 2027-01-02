@@ -221,7 +221,9 @@ mod tests {
                 let seen = verdict(&serde_json::json!({"success": success, "detail": detail}));
                 assert_eq!(matches!(seen, Redeemed::Done { .. }), success == Some(1), "{success:?} {detail:?}");
                 let vague = [0, 4, 66].contains(&detail.unwrap_or(0))
-                    && !success.is_some_and(|code| code == 1 || code == 84 || (detail.unwrap_or(0) == 0 && REFUSED.contains(&code)));
+                    && !success.is_some_and(|code| {
+                        code == 1 || code == 84 || (detail.unwrap_or(0) == 0 && REFUSED.contains(&code))
+                    });
                 assert_eq!(matches!(seen, Redeemed::Unsure(_)), vague, "{success:?} {detail:?}");
             }
         }

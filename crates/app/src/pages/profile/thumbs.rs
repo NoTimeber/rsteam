@@ -114,4 +114,20 @@ mod tests {
             assert_eq!(thumbs.len(), KEEP * 2);
         }
     }
+
+    proptest::proptest! {
+        /// 随便怎么翻:画到的都留着,别的最多凑满 120 张(83c64f2)。
+        #[test]
+        fn memory_stays_bounded(pages in proptest::collection::vec((0..900_usize, 0..200_usize), 1..30)) {
+            let mut thumbs = Thumbs::default();
+            for (from, count) in pages {
+                (from..from + count).for_each(|at| drop(thumbs.get(&path(at)).cloned()));
+                for wanted in thumbs.tidy() {
+                    thumbs.put(&wanted, Err("坏的".to_owned()));
+                }
+                proptest::prop_assert!(thumbs.len() <= KEEP.max(count));
+                proptest::prop_assert!((from..from + count).all(|at| thumbs.kept.contains_key(&path(at))));
+            }
+        }
+    }
 }

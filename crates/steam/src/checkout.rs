@@ -990,4 +990,14 @@ mod tests {
         let seen = std::panic::catch_unwind(|| check_price(&reply, &order(1000)));
         assert!(matches!(seen, Ok(Err(_))), "{seen:?}");
     }
+
+    /// 现状(还没修):确认过的总价只是一个数,不带币种。确认之后钱包换了币种,15 美元就会被当成 15 块人民币去比。
+    /// 内购会核对确认时的币种,买游戏不会。
+    #[test]
+    fn the_approved_price_has_no_currency() {
+        let confirmed_in_cny = 1499;
+        let order = Order { packages: &[10], country: "US", currency: 1, approved: confirmed_in_cny };
+        let in_usd = json!({"base": 1499, "tax": 0, "currencycode": 1});
+        assert_eq!(check_price(&in_usd, &order), Ok(1499));
+    }
 }

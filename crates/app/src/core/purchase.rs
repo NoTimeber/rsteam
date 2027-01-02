@@ -1037,4 +1037,83 @@ mod tests {
         assert_eq!(state.read("x.json"), Some(rates));
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    use proptest::prelude::*;
+
+    /// 一次随机的内购:目录现价、余额、每个商品(编号、件数、确认时的价)。
+    fn trip() -> impl Strategy<Value = (Vec<i32>, i64, Vec<(u32, u32, i64)>)> {
+        let goods = prop::collection::vec((0..4_u32, 0..45_u32, 1..400_i64), 1..5);
+        (prop::collection::vec(1..400_i32, 4), 0..20_000_i64, goods)
+    }
+
+    proptest! {
+        /// 买得起多少买多少:总价不超过余额,件数不超过要的。
+        #[test]
+        fn never_plans_past_the_balance(goods in prop::collection::vec((0..12_000_u32, 0..=i64::MAX), 0..6), balance: i64) {
+            let goods: Vec<(u32, u32, i64)> = goods.iter().map(|(quantity, price)| (1, *quantity, *price)).collect();
+            let goods = cart("a", &goods).goods;
+            let kept = afford(&goods, balance);
+            let total: i128 = kept.iter().map(|one| i128::from(one.price) * i128::from(one.quantity)).sum();
+            prop_assert!(total <= i128::from(balance.max(0)));
+            prop_assert!(kept.iter().all(|one| (1..=MAX_QUANTITY).contains(&one.quantity)));
+            let count = |goods: &[Goods]| goods.iter().map(|one| u64::from(one.quantity)).sum::<u64>();
+            prop_assert!(count(&kept) <= count(&goods));
+        }
+
+        /// 走完整个流程:花的钱不超过余额,每件不高于确认时的价,每笔不超过 20 件,下单前都先记下。
+        #[test]
+        fn orders_respect_the_balance_and_the_confirmed_prices((prices, balance, goods) in trip()) {
+            let listed: Vec<(u32, i32)> = prices.iter().enumerate().map(|(at, price)| (at as u32, *price)).collect();
+            let shop = fake(&listed, balance);
+            tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap()
+                .block_on(finish(&shop, &[cart("a", &goods)]));
+            let orders = quantities(&shop);
+            let spent: i64 = orders.iter().flatten().map(|(_, quantity, price)| i64::from(*quantity) * price).sum();
+            prop_assert!(spent <= balance);
+            for order in &orders {
+                prop_assert!(order.iter().map(|line| line.1).sum::<u32>() <= 20);
+                for (def_index, _, price) in order {
+                    prop_assert_eq!(*price, i64::from(prices[*def_index as usize]));
+                    prop_assert!(goods.iter().any(|one| one.0 == *def_index && *price <= one.2), "涨价了还买");
+                }
+            }
+            prop_assert!(lock(&shop.held).is_empty(), "都成交了就没有待核实的");
+        }
+
+        /// 有一笔没结果就停下,只留一条待核实,不自动重试(46a3a2c、b21f723)。
+        #[test]
+        fn a_lost_answer_stops_the_rest(quantity in 1..90_u32, lost in 0..5_usize, maybe_paid: bool) {
+            let shop = fake(&[(1, 100)], 1_000_000);
+            let error = BuyError { text: "超时".into(), maybe_paid };
+            lock(&shop.results).push(Err(error));
+            lock(&shop.results).extend(vec![Ok(()); lost]);
+            let task = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap()
+                .block_on(finish(&shop, &[cart("a", &[(1, quantity, 100)])]));
+            let needed = quantity.div_ceil(20) as usize;
+            prop_assert_eq!(lock(&shop.orders).len(), needed.min(lost + 1));
+            let failed = lost < needed;
+            prop_assert_eq!(lock(&shop.held).len(), usize::from(failed && maybe_paid));
+            prop_assert_eq!(task.stage == Stage::Unsure, failed && maybe_paid);
+        }
+
+        /// 随便怎么占、放,一个账号同时只在一个任务里。
+        #[test]
+        fn reservations_never_overlap(steps in prop::collection::vec((0..4_usize, 0..4_usize, any::<bool>()), 0..30)) {
+            const NAMES: [&str; 4] = ["Alice", "bob", "carol", "ALICE"];
+            let state = Arc::new(State::default());
+            let mut held: Vec<Vec<Buying>> = Vec::new();
+            for (one, two, free) in steps {
+                if free && !held.is_empty() {
+                    held.swap_remove(one % held.len());
+                } else if let Ok(turns) = state.reserve(&[cart(NAMES[one], &[]), cart(NAMES[two], &[])]) {
+                    held.push(turns);
+                }
+                let mut keys: Vec<&str> = held.iter().flatten().map(|turn| turn.key.as_str()).collect();
+                let count = keys.len();
+                keys.sort_unstable();
+                keys.dedup();
+                prop_assert_eq!((keys.len(), lock(&state.buying).len()), (count, count));
+            }
+        }
+    }
 }

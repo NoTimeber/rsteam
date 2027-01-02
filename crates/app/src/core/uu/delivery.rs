@@ -316,4 +316,30 @@ mod tests {
         assert_eq!(desk.calls.borrow().iter().filter(|call| *call == "sent?").count(), 5);
         assert!(desk.notes.borrow().iter().any(|note| note.contains("还没发出")));
     }
+
+    proptest::proptest! {
+        /// 连着跑几轮、每轮的订单都一样:发成功的每笔只接受一次,失败的五分钟内也不再碰。
+        #[test]
+        fn nothing_is_accepted_twice(numbers in proptest::collection::vec(0..4_usize, 1..6), passes in 1..4_usize, accept_fails: bool) {
+            let names = ["A", "B", "C", "D"];
+            let list: Vec<&str> = (0..4).filter(|at| numbers.contains(at)).map(|at| names[at]).collect();
+            let (desk, ledger) = (Fake { accept_fails, ..waiting(&list) }, Ledger::default());
+            let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+            for _ in 0..passes {
+                runtime.block_on(pass(&desk, &ledger, 730)).unwrap();
+            }
+            let accepts = desk.calls.borrow().iter().filter(|call| call.starts_with("accept")).count();
+            proptest::prop_assert_eq!(accepts, list.len());
+        }
+    }
+
+    /// 反例(还没修):悠悠一次列表里把同一笔列了两遍时会接受两次。第二次 Steam 那边核对不过(已经接受过了),
+    /// 不会多发货,但会多记一条「没发出去」。
+    #[tokio::test]
+    #[ignore = "已知反例,等用户决定怎么修"]
+    async fn a_listed_twice_order_is_accepted_once() {
+        let desk = waiting(&["A", "A"]);
+        pass(&desk, &Ledger::default(), 730).await.unwrap();
+        assert_eq!(desk.calls.borrow().iter().filter(|call| call.starts_with("accept")).count(), 1);
+    }
 }

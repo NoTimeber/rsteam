@@ -892,4 +892,45 @@ mod tests {
         assert_eq!((clear.size(), &clear.rgba()[..4]), ((10, 10), &[255; 4][..]), "小图不放大,透明垫白");
         assert!(decode(b"GIF89a").is_err());
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// 裁成的图是正方形,边长是原图短边和上限里小的那个;纯色的颜色不变(2b3add5)。
+        #[test]
+        fn any_picture_becomes_a_square(width in 1..90_u32, height in 1..90_u32, size in 1..100_u32, color: [u8; 3]) {
+            let [red, green, blue] = color;
+            let out = square(&picture(width, height, [red, green, blue, 255]), size).unwrap();
+            let side = width.min(height).min(size);
+            proptest::prop_assert_eq!(out.size(), (side, side));
+            proptest::prop_assert!(out.rgba().chunks(4).all(|pixel| pixel == [red, green, blue, 255]));
+        }
+
+        /// 被限流的出口歇到最晚的那个时间,别的出口不受影响(e14e82f)。
+        #[test]
+        fn exits_rest_until_the_latest_limit(waits in proptest::collection::vec((0..3_u16, 1..600_u64), 1..20)) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            runtime.block_on(async {
+                let batch = Batch::new(1, Vec::new(), pace(1, 1), &CancellationToken::new(), None);
+                let exit = |port: u16| {
+                    (port > 0).then(|| Proxy {
+                        scheme: steam::transport::Scheme::Http,
+                        host: "p.com".into(),
+                        port,
+                        username: String::new(),
+                        password: String::new(),
+                    })
+                };
+                for (port, wait) in &waits {
+                    batch.hold(&exit(*port), Duration::from_secs(*wait));
+                }
+                for port in 0..3 {
+                    let latest = waits.iter().filter(|one| one.0 == port).map(|one| one.1).max();
+                    assert_eq!(batch.held(&exit(port)), latest.map(Duration::from_secs));
+                }
+                tokio::time::sleep(Duration::from_secs(600)).await;
+                assert!((0..3).all(|port| batch.held(&exit(port)).is_none()), "歇够了就放开");
+            });
+        }
+    }
 }

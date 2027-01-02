@@ -454,4 +454,51 @@ mod tests {
         assert_eq!(started.elapsed().as_secs(), 120);
         assert_eq!(queued, 2);
     }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// 随便几个账号什么时候来登录:任何一分钟里,一个代理开始的登录都不超过限制(9b87fc9)。
+        #[test]
+        fn no_minute_has_too_many_logins(limit in 1..5_u32, arrivals in proptest::collection::vec(0..200_u64, 1..25)) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            let mut starts = runtime.block_on(async {
+                let (pool, begin) = (Arc::new(Pool::default()), Instant::now());
+                let login = |at: u64| {
+                    let pool = Arc::clone(&pool);
+                    async move {
+                        sleep(Duration::from_secs(at)).await;
+                        pool.login_turn("p", || limit, || {}).await;
+                        begin.elapsed()
+                    }
+                };
+                arrivals.iter().map(|at| login(*at)).collect::<JoinSet<_>>().join_all().await
+            });
+            starts.sort_unstable();
+            for pair in starts.windows(limit as usize + 1) {
+                proptest::prop_assert!(pair[limit as usize] - pair[0] >= WINDOW, "{starts:?}");
+            }
+        }
+
+        /// 换代理只会换到这个账号本来就能用的,也不会换成停用的。
+        #[test]
+        fn replacing_stays_within_the_choice(count in 2..7_usize, mask in 1..64_u8, off in 0..64_u8) {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
+            runtime.block_on(async {
+                let mut config = config(count);
+                let bound: Vec<usize> = (0..count).filter(|at| mask & (1 << at) != 0).collect();
+                bind(&mut config, "a", &bound);
+                for at in (0..count).filter(|at| off & (1 << at) != 0) {
+                    config.proxies[at].enabled = false;
+                }
+                let pool = Pool::default();
+                let Ok(Some((first, _))) = pool.resolve(&config, "a", "") else { return };
+                let replaced = pool.replace(&config, "a", "", Need::Login, dead(&[&first.host])).await;
+                let (now, _) = pool.resolve(&config, "a", "").unwrap().unwrap();
+                let at = config.proxies.iter().position(|one| one.id == now.id).unwrap();
+                assert!(now.enabled && (bound.is_empty() || bound.contains(&at)));
+                assert_eq!(replaced.is_some(), now.host != first.host);
+            });
+        }
+    }
 }

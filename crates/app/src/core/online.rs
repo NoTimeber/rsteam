@@ -733,4 +733,41 @@ mod tests {
         assert!(!usable_token(&token(r#"{"iss":"steam","aud":["client"],"exp":1}"#)));
         assert!(!usable_token(""));
     }
+
+    proptest::proptest! {
+        /// 有人在内购时,随便来什么请求都不会让账号换游戏;等的人走了以后才能换。
+        #[test]
+        fn a_lease_pins_the_game(steps in proptest::collection::vec((0..3_u8, 0..3_u8), 0..25), tf2: bool) {
+            use tokio::sync::oneshot::channel;
+
+            let mut gc = Coordinator::default();
+            let mine = if tf2 { Game::Tf2 } else { Game::Cs2 };
+            let game = |at| [None, Some(Game::Cs2), Some(Game::Tf2)][usize::from(at)];
+            let (enter, _waiting) = channel();
+            gc.order(Order::Enter(mine, enter));
+            if tf2 { gc.state = Gc::On(mine) } else { gc.change(Change::Connected(Extras::new())) }
+            let lease = gc.admit().remove(0).1;
+            let (mut entered, mut asked) = (Vec::new(), Vec::new());
+            for (what, at) in steps {
+                let moved = match what {
+                    0 => gc.order(Order::Connect(game(at))),
+                    1 => {
+                        let (ask, answer) = channel();
+                        asked.push(answer);
+                        gc.order(Order::Extras(ask))
+                    }
+                    _ => {
+                        let (enter, admission) = channel();
+                        entered.push(admission);
+                        gc.order(Order::Enter(game(at).unwrap_or(mine), enter))
+                    }
+                };
+                proptest::prop_assert_eq!(moved, None);
+                proptest::prop_assert_eq!(gc.state, Gc::On(mine));
+            }
+            proptest::prop_assert!(asked.iter_mut().all(|one| one.try_recv().is_ok()), "来问的都要有答复");
+            drop((lease, gc.admit(), entered));
+            proptest::prop_assert_eq!(gc.order(Order::Connect(None)), Some(None));
+        }
+    }
 }
