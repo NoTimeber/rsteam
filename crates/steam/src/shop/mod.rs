@@ -61,7 +61,9 @@ impl AuthRequest {
         let root = kv::parse(body.get(1..).ok_or(kv::BadKv)?)?;
         let table = root.table("MessageObject").unwrap_or(&root);
         let id = |key: &str| table.id(key).unwrap_or(0);
-        Ok(Self { app_id: id("appid") as u32, order_id: id("orderid"), trans_id: id("transid") })
+        // 放不下的编号不能截短(会变成别的游戏),也不能当成 0(0 是没写)
+        let app_id = id("appid").try_into().unwrap_or(u32::MAX);
+        Ok(Self { app_id, order_id: id("orderid"), trans_id: id("transid") })
     }
 }
 
@@ -757,14 +759,13 @@ pub(crate) mod tests {
         }
     }
 
-    /// 反例(还没修):Steam 推来的游戏编号大于 32 位时被截短,会被当成 CS2。
+    /// Steam 推来的游戏编号大于 32 位时,不能当成 CS2,也不能当成没写。
     #[test]
-    #[ignore = "已知反例,等用户决定怎么修"]
     fn a_huge_app_id_is_not_cs2() {
         let mut body = b"\x01\0MessageObject\0\x07appid\0".to_vec();
         body.extend(((1_u64 << 32) + 730).to_le_bytes());
         body.extend([8, 8]);
-        assert_ne!(AuthRequest::parse(&body).unwrap().app_id, 730);
+        assert!(![0, 730].contains(&AuthRequest::parse(&body).unwrap().app_id));
     }
 
     fn cart() -> impl Strategy<Value = Vec<OrderLine>> {
