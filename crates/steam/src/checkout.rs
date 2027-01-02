@@ -31,7 +31,7 @@ const POLLS: usize = 8;
 const POLLS_AGAIN: usize = 3;
 const POLL_GAP: Duration = Duration::from_millis(1500);
 /// 另加的税最多是货价的百分之几,再多就不付款
-const TAX_MAX_PERCENT: i64 = 30;
+const TAX_MAX_PERCENT: i128 = 30;
 
 /// 一个 subid 是什么、在某个国家卖多少。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -187,26 +187,28 @@ fn check_cart(items: &[Value], packages: &[u32]) -> Result<(), String> {
 
 /// 最终价合不合用户同意的;返回含税总价。
 fn check_price(reply: &Value, order: &Order<'_>) -> Result<i64, String> {
-    let part = |name: &str| number(&reply[name]).unwrap_or(0);
-    let base = number(&reply["base"]).ok_or("Steam 没有给出最终价")?;
+    // 按 128 位算:再离谱的数字也不会溢出绕回去
+    let part = |name: &str| i128::from(number(&reply[name]).unwrap_or(0));
+    let base = i128::from(number(&reply["base"]).ok_or("Steam 没有给出最终价")?);
     let (goods, tax) = (base - part("discount"), part("tax"));
     let extra = part("shipping") + part("importfee");
     let total = goods + tax + extra;
-    let plain = |cents: i64| format!("{:.2}", cents as f64 / 100.0);
+    let plain = |cents: i128| format!("{:.2}", cents as f64 / 100.0);
     let currency = part("currencycode");
-    if currency != 0 && order.currency != 0 && currency != order.currency {
+    if currency != 0 && order.currency != 0 && currency != i128::from(order.currency) {
         return Err("最终价的币种和钱包不一样".to_owned());
     }
     if goods < 0 || tax < 0 || extra != 0 {
         return Err("最终价里有看不懂的费用".to_owned());
     }
-    if goods > order.approved {
-        return Err(format!("最终价 {} 比确认时的 {} 高", plain(goods), plain(order.approved)));
+    let approved = i128::from(order.approved);
+    if goods > approved {
+        return Err(format!("最终价 {} 比确认时的 {} 高", plain(goods), plain(approved)));
     }
     if tax * 100 > goods * TAX_MAX_PERCENT {
         return Err(format!("另加的税有 {}，太多了", plain(tax)));
     }
-    Ok(total)
+    total.try_into().map_err(|_| "最终价大得离谱".to_owned())
 }
 
 /// 一次查询说明了什么;还没结果是 `None`。
@@ -964,15 +966,17 @@ mod tests {
         }
     }
 
-    /// 反例(还没修):税大到 `tax * 100` 溢出时,发布版里会绕回成负数,30% 的上限就不管用了。
-    /// 要 Steam 给出九千万亿元以上的税才会遇到。
+    /// 税大到算起来会溢出时也要拒绝,不能绕过 30% 的上限。
     #[test]
-    #[ignore = "已知反例,等用户决定怎么修"]
     fn an_absurd_tax_is_refused() {
-        let tax = i64::MAX / 100 + 1;
-        let reply = json!({"base": 1000, "tax": tax, "currencycode": 1});
-        let seen = std::panic::catch_unwind(|| check_price(&reply, &order(1000)));
-        assert!(matches!(seen, Ok(Err(_))), "{seen:?}");
+        for tax in [i64::MAX / 100 + 1, i64::MAX / 50, i64::MAX] {
+            let reply = json!({"base": 1000, "tax": tax, "currencycode": 1});
+            assert!(check_price(&reply, &order(1000)).is_err(), "{tax}");
+        }
+        for (base, discount) in [(i64::MIN, 1), (i64::MAX, -1), (0, i64::MIN)] {
+            let reply = json!({"base": base, "discount": discount, "currencycode": 1});
+            assert!(check_price(&reply, &order(1000)).is_err(), "{base} {discount}");
+        }
     }
 
     /// 现状(还没修):确认过的总价只是一个数,不带币种。确认之后钱包换了币种,15 美元就会被当成 15 块人民币去比。
