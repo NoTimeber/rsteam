@@ -290,7 +290,7 @@ impl PurchasePage {
         let picked: Vec<Seat> = seats.iter().filter(|seat| self.selected.contains(&seat.key)).cloned().collect();
 
         ui.column().fill().px(24).pt(24).gap(12).children(|ui| {
-            self.header(ui, cx, &seats, &picked);
+            self.header(ui, cx, &seats);
             // 和网页版一样,窗口够宽才分左右两栏
             if ui.window_size().0 >= 1280.0 {
                 ui.row().fill().gap(16).pb(24).children(|ui| {
@@ -318,26 +318,18 @@ impl PurchasePage {
         self.major.show(ui, cx, &seats, &mut self.selected);
     }
 
-    fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, seats: &[Seat], picked: &[Seat]) {
-        let items = self.shelves[at(self.game)].catalog.as_ref().map_or(0, |catalog| catalog.items.len());
+    fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, seats: &[Seat]) {
+        let time = |at: i64| {
+            let at = chrono::DateTime::from_timestamp(at, 0).filter(|_| at > 0);
+            at.map(|at| at.with_timezone(&chrono::Local).format("，上次 %Y-%m-%d %H:%M").to_string())
+                .unwrap_or_default()
+        };
+        let fetched = time(self.shelves[at(self.game)].catalog.as_ref().map_or(0, |catalog| catalog.fetched_at));
         // 窄窗口放不下一行,按钮换到下面
         let wide = ui.window_size().0 >= 1150.0;
         let frame = if wide { ui.row() } else { ui.flow() };
         frame.w_fill().gap(12).items_center().children(|ui| {
-            ui.column().gap(4).children(|ui| {
-                ui.title("内购任务");
-                ui.row().gap(14).children(|ui| {
-                    for text in [
-                        format!("当前游戏：{}", self.game.label()),
-                        format!("在线账户：{}", seats.len()),
-                        format!("已选账户：{}", picked.len()),
-                        format!("商品数：{items}"),
-                        format!("任务数：{}", self.tasks.count(self.game)),
-                    ] {
-                        ui.text(text).text_sm().muted();
-                    }
-                });
-            });
+            ui.title("内购任务");
             if wide {
                 ui.spacer();
             }
@@ -359,10 +351,11 @@ impl PurchasePage {
                 }
                 let loading = self.shelves[at(self.game)].loading;
                 let button = ui.button("刷新商品").outline().loading(loading);
-                if button.tooltip("用一个在线账号进游戏，从 GC 查最新目录").clicked() && !loading {
+                if button.tooltip(format_args!("用一个在线账号从 GC 查{fetched}")).clicked() && !loading {
                     self.load_catalog(ui, cx, seats);
                 }
-                if ui.button("刷新汇率").outline().loading(self.loading_rates).clicked() {
+                let tip = format!("来源 {}{}", steam::rates::SOURCE, time(self.rates.fetched_at));
+                if ui.button("刷新汇率").outline().loading(self.loading_rates).tooltip(tip).clicked() {
                     self.load_rates(cx);
                 }
             });
@@ -371,7 +364,7 @@ impl PurchasePage {
 
     fn goods(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, picked: &[Seat], height: Option<f32>) {
         let shelf = &self.shelves[at(self.game)];
-        let view = catalog::View { shelf, rates: &self.rates, picked, height };
+        let view = catalog::View { shelf, picked, height };
         // 和右边的购物车一样放在卡片里
         let card = ui.card().p(16).gap(10);
         // 还没有目录时只有一行字,不占满
@@ -391,6 +384,9 @@ impl PurchasePage {
         ui.card().p(16).gap(10).children(|ui| {
             self.cart.show(ui, cx, self.game, (seats, picked), &mut self.selected);
         });
+        if self.tasks.count(self.game) == 0 && self.unsure.is_empty() {
+            return;
+        }
         ui.card().p(16).gap(10).children(|ui| {
             ui.heading("最近任务");
             self.unsure_list(ui, cx);

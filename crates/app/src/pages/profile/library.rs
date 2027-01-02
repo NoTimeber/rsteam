@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use cpui::{FileDialog, IconName, Ui};
 use steam::profile::countries;
 
-use super::plan::{self, AVATAR, COUNTRY, LABELS, NAME, SUMMARY};
+use super::plan::{self, AVATAR, COUNTRY, NAME, SUMMARY};
 use super::shelf::unit;
 use super::{Cx, PICTURES, ProfilePage, file_name, thumb};
 use crate::pages::{natural, pressable, read_text};
@@ -83,7 +83,7 @@ impl ProfilePage {
         let wanted = self.names.len();
         let roomy = ui.window_size().0 >= 1000.0;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(format_args!("资料库有 {stock} {}{}", unit(field), LABELS[field]));
+            ui.text(format_args!("{stock} {}", unit(field)));
             match field {
                 NAME | SUMMARY => {
                     if ui.button("编辑列表…").icon(IconName::Edit).small().outline().clicked() {
@@ -115,21 +115,15 @@ impl ProfilePage {
                 let options: Vec<(String, String)> =
                     countries().iter().map(|(code, name)| ((*code).to_owned(), format!("{name} {code}"))).collect();
                 let picked = ui.multi_combobox(&mut self.library.countries, &options);
-                if picked.placeholder("选几个国家/地区，分给各个账号").w_fill().changed() {
+                if picked.placeholder("选国家/地区").w_fill().changed() {
                     self.save_library(ui, cx);
                 }
             }
-            _ => {
-                let items = if field == NAME { &self.library.names } else { &self.library.summaries };
-                if !items.is_empty() {
-                    let some: Vec<String> = items.iter().take(12).map(|item| item.replace('\n', " ")).collect();
-                    ui.text(some.join("、")).text_sm().muted().truncate();
-                }
-            }
+            _ => {}
         }
         if stock > 0 && stock < wanted {
             let color = ui.theme().warning;
-            let text = format!("选了 {wanted} 个账号，只有 {stock} {}{}，用完一遍后会重复", unit(field), LABELS[field]);
+            let text = format!("比账号少 {} {}，会重复", wanted - stock, unit(field));
             ui.text(text).text_sm().text_color(color);
         }
     }
@@ -165,7 +159,6 @@ impl ProfilePage {
 
     fn avatar_strip(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         if self.library.avatars.is_empty() {
-            ui.text("选一个放头像的文件夹，支持 JPG、PNG、WebP；不是正方形的会居中裁剪。").text_sm().muted();
             return;
         }
         let mut removed = None;
@@ -214,13 +207,9 @@ impl ProfilePage {
         let mut save = false;
         let title = if form.summaries { "资料库：简介" } else { "资料库：名称" };
         ui.dialog(DIALOG).title(title).children(|ui| {
-            let hint = if form.summaries {
-                "一行一条简介，要换行的地方写 \\n。重复的只留一条。"
-            } else {
-                "一行一个名称，最多 32 个字。重复的只留一个。"
-            };
-            ui.text(hint).muted();
-            ui.text_input(&mut form.text).multiline(10).max_rows(14).w(460).autofocus();
+            let hint =
+                if form.summaries { "一行一条，换行写成 \\n" } else { "一行一个，最多 32 个字" };
+            ui.text_input(&mut form.text).multiline(10).max_rows(14).placeholder(hint).w(460).autofocus();
             ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("从 TXT 加入…").icon(IconName::Upload).outline().clicked() {
                     ui.show_file_dialog(TXT, FileDialog::open_file().title("选 TXT 文件").filter("TXT", &["txt"]));

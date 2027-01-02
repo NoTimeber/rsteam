@@ -170,7 +170,6 @@ impl CartPanel {
         });
         let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text("购买账户").text_sm().muted();
             self.picker.show(ui, cx, selected, &choices, "请选择在线账户");
             if ui.button("全选").small().ghost().clicked() {
                 *selected = seats.iter().map(|seat| seat.key.clone()).collect();
@@ -180,14 +179,6 @@ impl CartPanel {
             }
         });
         if filled.is_empty() {
-            let text = if picked.is_empty() {
-                "先选择购买账户，再从商品列表加入购物车"
-            } else {
-                "还没有商品，在商品列表里点「加入购物车」"
-            };
-            ui.row().w_fill().py(20).justify_center().children(|ui| {
-                ui.text(text).text_sm().muted();
-            });
             return;
         }
         let filled: Vec<Seat> = filled.into_iter().cloned().collect();

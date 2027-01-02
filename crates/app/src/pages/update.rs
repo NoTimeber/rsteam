@@ -133,15 +133,12 @@ impl Updates {
         ui.dialog(DIALOG).title(format_args!("更新到 {}", found.version)).children(|ui| {
             ui.column().w(472).gap(12).children(|ui| {
                 let size = megabytes(found.size);
-                ui.text(format_args!("现在是 v{}，新版本 {size:.1} MB。", env!("CARGO_PKG_VERSION"))).muted();
                 if !found.notes.is_empty() {
                     ui.scroll().w_fill().max_h(240).children(|ui| {
                         ui.text(&found.notes);
                     });
                 }
-                ui.text("更新会重启软件，账号数据不动，但购物车和没保存的输入会清空。新版打开后会自动删掉旧版。")
-                    .text_sm()
-                    .muted();
+                ui.text(format_args!("下载 {size:.1} MB。重启后购物车和没保存的输入会清空。")).text_sm().muted();
                 if !self.error.is_empty() {
                     ui.alert(&self.error).danger();
                 }
@@ -195,12 +192,12 @@ impl Updates {
 
     pub fn settings(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let state = match &self.found {
-            Some(found) => format!("现在是 v{}，有新版本 {}", env!("CARGO_PKG_VERSION"), found.version),
-            None if self.latest => format!("现在是 v{}，已经是最新版本", env!("CARGO_PKG_VERSION")),
-            None => format!("现在是 v{}", env!("CARGO_PKG_VERSION")),
+            Some(found) => format!("有新版本 {}", found.version),
+            None if self.latest => "已经是最新版本".to_owned(),
+            None => format!("v{}", env!("CARGO_PKG_VERSION")),
         };
-        let about = format!("{state}。打开软件时会去 GitHub 看一次，点了更新才下载。");
-        setting(ui, "软件更新", &about, |ui| {
+        setting(ui, "软件更新", |ui| {
+            ui.text(&state).muted();
             let checking = self.stage == Stage::Checking;
             let button = ui.button("检查更新").icon(IconName::Refresh).outline().loading(checking);
             if button.disabled(!matches!(self.stage, Stage::Idle | Stage::Checking)).clicked() {
@@ -223,17 +220,12 @@ impl Updates {
         if !routes.iter().any(|(id, _)| *id == route) {
             route.clear();
         }
-        setting(
-            ui,
-            "连 GitHub 用的代理",
-            "连不上或太慢时，可以换成代理管理里的一个。",
-            |ui| {
-                if ui.select(&mut route, &routes).w(260).changed()
-                    && let Err(error) = cx.core.set_update_proxy(&route)
-                {
-                    cx.failed(ui, format!("没存上：{error}"));
-                }
-            },
-        );
+        setting(ui, "更新用的代理", |ui| {
+            if ui.select(&mut route, &routes).w(260).changed()
+                && let Err(error) = cx.core.set_update_proxy(&route)
+            {
+                cx.failed(ui, format!("没存上：{error}"));
+            }
+        });
     }
 }

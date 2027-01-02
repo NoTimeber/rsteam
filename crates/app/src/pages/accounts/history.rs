@@ -206,7 +206,7 @@ impl HistoryPanel {
                     ui.select(&mut self.kind, &kinds).w(150);
                     let input = ui.text_input(&mut self.keyword).placeholder("搜索商品、类型、付款方式、日期");
                     input.clearable().w(220);
-                    ui.text(format_args!("显示 {} / {} 条", shown.len(), reading.entries.len())).text_sm().muted();
+                    ui.text(format_args!("{} / {} 条", shown.len(), reading.entries.len())).text_sm().muted();
                     ui.spacer();
                     let spending: Vec<&Entry> = shown.iter().filter(|entry| entry.kind.is_spending()).copied().collect();
                     let export = ui.button(format_args!("导出 CSV（{} 条）", spending.len())).outline();
@@ -226,8 +226,6 @@ impl HistoryPanel {
             }
             // 右下角留给运行日志的按钮
             ui.row().w_fill().pr(48).gap(8).items_center().children(|ui| {
-                let note = "数据来自 Steam 网页「购买记录」。市场交易只有合并后的金额，看不到具体是哪件饰品。";
-                ui.text(note).text_sm().muted();
                 ui.spacer();
                 again = ui.button("重新读取").outline().disabled(reading.loading).clicked();
                 if ui.button("关闭").outline().clicked() {
@@ -246,10 +244,10 @@ fn status(ui: &mut Ui<'_>, reading: &Reading) {
     if reading.loading {
         ui.row().gap(8).items_center().children(|ui| {
             ui.spinner();
-            ui.text(format_args!("正在从 Steam 读取：已读 {pages} 页、{count} 条（一页页翻，记录多的账号要等一会）"));
+            ui.text(format_args!("正在读取：{pages} 页、{count} 条"));
         });
     } else if let Some(at) = reading.finished_at.filter(|_| reading.error.is_empty()) {
-        ui.text(format_args!("共 {count} 条、{pages} 页，读取于 {}", at.format("%Y-%m-%d %H:%M:%S"))).muted();
+        ui.text(at.format("读取于 %Y-%m-%d %H:%M:%S")).muted();
     }
     if !reading.error.is_empty() {
         let more = if count > 0 {

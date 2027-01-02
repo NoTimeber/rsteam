@@ -134,7 +134,7 @@ impl ListingsTab {
         self.accounts.retain(|key| tools.seat(key).is_some());
         panel(
             ui,
-            "我的在售",
+            "",
             self,
             |_, _| {},
             |ui, this| {
@@ -143,18 +143,12 @@ impl ListingsTab {
                     this.failures.clear();
                 }
                 if this.found.is_empty() {
-                    let text = match () {
-                        () if !this.loading.is_empty() => "正在读取在售…",
-                        () if this.accounts.is_empty() => "先选账号，再点「读取在售」",
-                        () => "点「读取在售」",
-                    };
-                    ui.text(text).muted();
+                    if !this.loading.is_empty() {
+                        ui.text("正在读取在售…").muted();
+                    }
                     return;
                 }
                 this.list(ui, cx, tools);
-                ui.text("「待确认」要在 Steam 手机 App 里确认后才会出现在市场上；「暂挂」是 Steam 的交易暂挂期，到期后自动在售。")
-                .text_sm()
-                .muted();
             },
         );
         self.dialog(ui, cx);
@@ -283,8 +277,10 @@ impl ListingsTab {
             line.cell(|ui| {
                 match one.status {
                     ListingStatus::Active => ui.badge("在售").success(),
-                    ListingStatus::ToConfirm => ui.badge("待确认").warning(),
-                    ListingStatus::OnHold => ui.badge("暂挂"),
+                    ListingStatus::ToConfirm => {
+                        ui.badge("待确认").warning().tooltip("在 Steam 手机 App 里确认后才会在售")
+                    }
+                    ListingStatus::OnHold => ui.badge("暂挂").tooltip("Steam 的交易暂挂期，到期后自动在售"),
                 };
             });
             line.text(price(one.buyer_pays, one.currency));

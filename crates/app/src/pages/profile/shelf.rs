@@ -145,7 +145,7 @@ impl ProfilePage {
                 self.shelf = Shelf { field, making, ..Shelf::default() };
             }
             self.shelf_body(ui, cx);
-            footer(ui, "账户管理里勾选账号，点「个人资料」，就能从这里分配");
+            footer(ui, "");
         });
         self.list_dialog(ui, cx);
         self.shelf_remove_dialog(ui, cx);
@@ -156,13 +156,6 @@ impl ProfilePage {
         let field = self.shelf.field;
         let mut go = false;
         ui.dialog(MAKE).title(format_args!("随机生成{}", LABELS[field])).children(|ui| {
-            ui.text(match field {
-                NAME if self.make_english => "像玩家自己起的英文名，不和资料库里的重复。",
-                NAME => "五个字的小吃名，像「软软奶黄包」，不和资料库里的重复。",
-                SUMMARY => "一句话的短简介，不和资料库里的重复。",
-                _ => "软件在本机画，不联网，每张都不一样。",
-            })
-            .muted();
             ui.row().gap(8).items_center().children(|ui| {
                 ui.text("生成");
                 ui.number_input(&mut self.make_count, 1..=500).w(100);
@@ -180,7 +173,7 @@ impl ProfilePage {
                 }
             });
             if field == AVATAR {
-                ui.text("图片存在软件旁边的 avatars 文件夹，用到时才读，别删掉。").text_sm().muted();
+                ui.text("图片存在软件旁边的 avatars 文件夹，别删掉。").text_sm().muted();
             }
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.spacer();
@@ -280,15 +273,12 @@ impl ProfilePage {
         }
         let all = items(&self.library, field);
         if all.is_empty() {
-            let (icon, hint) = match field {
-                NAME => (IconName::User, "点「随机生成」来一批，也可以自己粘贴或从 TXT 导入，一行一个，最多 32 个字。"),
-                SUMMARY => (
-                    IconName::Edit,
-                    "点「随机生成」来一批，也可以自己粘贴或从 TXT 导入，一行一条，要换行的地方写 \\n。",
-                ),
-                _ => (IconName::Image, "点「随机生成」让软件画一批，或者选一个放头像的文件夹，支持 JPG、PNG、WebP。"),
+            let icon = match field {
+                NAME => IconName::User,
+                SUMMARY => IconName::Edit,
+                _ => IconName::Image,
             };
-            ui.empty(format_args!("资料库里还没有{}", LABELS[field])).icon(icon).description(hint).children(|_| {});
+            ui.empty(format_args!("还没有{}", LABELS[field])).icon(icon).children(|_| {});
             return;
         }
         self.shelf.picked.retain(|item| all.contains(item));
@@ -311,21 +301,19 @@ impl ProfilePage {
     fn country_picker(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let options: Vec<(String, String)> =
             countries().iter().map(|(code, name)| ((*code).to_owned(), format!("{name} {code}"))).collect();
-        let picked = ui.multi_combobox(&mut self.library.countries, &options);
-        if picked.placeholder("选几个国家/地区，分给各个账号").w_fill().changed() {
-            self.save_library(ui, cx);
-        }
-        let count = self.library.countries.len();
-        ui.row().w_fill().h(32).gap(8).items_center().children(|ui| {
-            if count == 0 {
-                ui.text("点上面的框选，可以选好几个").text_sm().muted();
+        ui.row().w_fill().gap(8).items_start().children(|ui| {
+            let picked = ui.multi_combobox(&mut self.library.countries, &options);
+            if picked.placeholder("选国家/地区").w_fill().changed() {
+                self.save_library(ui, cx);
+            }
+            if self.library.countries.is_empty() {
                 return;
             }
-            ui.text(format_args!("选了 {count} 个，点名字后面的叉可以去掉")).text_sm().muted();
-            ui.spacer();
-            if ui.button("清空").icon(IconName::Trash).small().ghost().clicked() {
-                self.ask_remove(ui, self.library.countries.iter().cloned().collect());
-            }
+            ui.row().h(32).items_center().children(|ui| {
+                if ui.button("清空").icon(IconName::Trash).small().ghost().clicked() {
+                    self.ask_remove(ui, self.library.countries.iter().cloned().collect());
+                }
+            });
         });
     }
 
@@ -437,7 +425,6 @@ impl ProfilePage {
             });
         });
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text("点一下选中，再点取消。").text_sm().muted();
             ui.pagination(&mut self.shelf.page, pages);
         });
         if let Some(item) = clicked

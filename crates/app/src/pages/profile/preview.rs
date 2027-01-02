@@ -76,9 +76,8 @@ impl ProfilePage {
         self.preview_table(ui);
         let reading = self.lines.iter().filter(|line| line.old.is_none()).count();
         let text = match (self.run, reading) {
-            (0, 0) => format!("共 {} 个账号，还没开始修改", self.lines.len()),
-            (0, _) => format!("共 {} 个账号，还在读 {reading} 个的原资料，不用等也能开始", self.lines.len()),
-            _ => "改之前的资料已经存在本机，以后勾选账号再进来可以还原".to_owned(),
+            (0, 1..) => format!("还在读 {reading} 个账号的原资料，不用等也能开始"),
+            _ => String::new(),
         };
         footer(ui, &text);
         self.confirm_start(ui, cx);
@@ -258,7 +257,6 @@ impl ProfilePage {
         let mut save = false;
         ui.dialog(EDIT).title(format_args!("调整：{}", form.name)).children(|ui| {
             ui.column().w(460).gap(12).children(|ui| {
-                ui.text("没勾的项目保持原样。").muted();
                 toggle(ui, "名称", &mut form.want.name, |ui, name| {
                     ui.text_input(name).max_length(32).placeholder("名称，最多 32 个字").w_fill();
                     from_library(ui, name, &library.names, "从资料库选名称");

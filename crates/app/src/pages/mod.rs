@@ -271,8 +271,8 @@ pub fn proxy_view(cx: &Cx<'_>, row: &Row) -> ProxyView {
 pub const LOG_ROOM: f32 = 72.0;
 
 /// 没有在线账号时的整页提示,带「去登录」。
-pub fn nobody_online(ui: &mut Ui<'_>, cx: &mut Cx<'_>, icon: IconName, text: &str) {
-    ui.empty("没有在线的账号").icon(icon).description(text).children(|ui| {
+pub fn nobody_online(ui: &mut Ui<'_>, cx: &mut Cx<'_>, icon: IconName) {
+    ui.empty("没有在线的账号").icon(icon).children(|ui| {
         if ui.button("去登录").icon(IconName::Users).primary().clicked() {
             *cx.go = Some(Page::Accounts);
         }
@@ -282,7 +282,7 @@ pub fn nobody_online(ui: &mut Ui<'_>, cx: &mut Cx<'_>, icon: IconName, text: &st
 /// 表单里没有账号可选时,代替选账号的框。
 pub fn log_in_first(ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
     ui.row().w_fill().h(32).gap(10).items_center().children(|ui| {
-        ui.text("没有在线账户，登录后才能选").muted();
+        ui.text("没有在线的账号").muted();
         if ui.button("去登录").small().outline().clicked() {
             *cx.go = Some(Page::Accounts);
         }
@@ -314,14 +314,11 @@ pub fn strip(ui: &mut Ui<'_>, cells: &[(&str, String, Option<Color>)]) {
     });
 }
 
-/// 运行设置里的一行:左边名字和说明,右边按钮之类。
-pub fn setting(ui: &mut Ui<'_>, name: &str, about: &str, control: impl FnOnce(&mut Ui<'_>)) {
-    ui.row().w_fill().min_h(60).px(16).py(10).gap(24).items_center().children(|ui| {
-        ui.column().w_fill().gap(2).children(|ui| {
-            ui.text(name).font_medium();
-            ui.text(about).text_sm().muted();
-        });
-        ui.row().gap(8).items_center().children(control);
+/// 运行设置里的一行:左边名字,右边当前的值和按钮之类。
+pub fn setting(ui: &mut Ui<'_>, name: &str, control: impl FnOnce(&mut Ui<'_>)) {
+    ui.row().w_fill().min_h(56).px(16).py(10).gap(24).items_center().children(|ui| {
+        ui.text(name).font_medium().w_fill();
+        ui.row().gap(12).items_center().children(control);
     });
 }
 

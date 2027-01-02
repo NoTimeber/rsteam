@@ -87,22 +87,18 @@ impl DealsTab {
         }
         panel(
             ui,
-            "成交记录",
+            "",
             self,
             |_, _| {},
             |ui, this| {
                 this.toolbar(ui, cx, tools, seat.as_ref().map_or("", |seat| &seat.name));
                 let Some(seat) = &seat else {
-                    ui.text("先选一个账号，选好后读取它的成交记录").muted();
                     return;
                 };
                 if !this.error.is_empty() {
                     ui.alert(format_args!("成交记录没读到：{}", this.error)).danger();
                 }
                 this.table(ui, cx, tools, seat.currency);
-                ui.text("类型只在当前这一页里筛；卖出显示到手价，买入显示实付，上架和下架显示挂的买家价。")
-                    .text_sm()
-                    .muted();
             },
         );
     }
@@ -114,7 +110,7 @@ impl DealsTab {
             if ui.combobox(&mut key, &options).placeholder("选择账号").w(260).changed() && key != self.account {
                 *self = Self { account: key, kind: self.kind, ..Self::default() };
             }
-            ui.select(&mut self.kind, &KINDS).w(120);
+            ui.select(&mut self.kind, &KINDS).w(120).tooltip("只筛当前这一页");
             let refresh = ui.button("刷新").outline().loading(self.loading).disabled(name.is_empty());
             if refresh.clicked() && !self.loading {
                 self.load(cx, name);
@@ -172,7 +168,17 @@ impl DealsTab {
             });
             line.cell(|ui| thumb(ui, tools.icons, &deal.goods.icon));
             line.text(if deal.goods.name.is_empty() { "—" } else { &deal.goods.name }).truncate();
-            line.text(maybe_price(deal.price, if deal.currency > 0 { deal.currency } else { wallet }));
+            let tip = match deal.kind {
+                DealKind::Sold => "到手",
+                DealKind::Bought => "实付",
+                DealKind::Listed | DealKind::Cancelled => "挂的买家价",
+                DealKind::Other => "",
+            };
+            let amount = maybe_price(deal.price, if deal.currency > 0 { deal.currency } else { wallet });
+            match tip {
+                "" => line.text(amount),
+                tip => line.text(amount).tooltip(tip),
+            };
             line.text("");
             line.text(if deal.partner.is_empty() { "—" } else { &deal.partner }).muted().truncate();
         });

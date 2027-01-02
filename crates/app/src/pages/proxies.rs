@@ -142,7 +142,7 @@ impl ProxiesPage {
             if cx.data.proxies.proxies.is_empty() && cx.data.proxies.used() {
                 ui.empty("代理都删了")
                     .icon(IconName::Globe)
-                    .description("为免暴露真实 IP，没设成直连的账号现在不登录、不发 Steam 请求。添加代理后恢复，指定过代理的账号要重新选。")
+                    .description("为免暴露真实 IP，没设成直连的账号现在不登录、不发 Steam 请求。")
                     .children(|ui| {
                         if ui.button("不用代理了，改回直连").outline().clicked() {
                             ui.open_dialog("go-direct");
@@ -151,18 +151,13 @@ impl ProxiesPage {
                 return;
             }
             if cx.data.proxies.proxies.is_empty() {
-                ui.empty("还没有代理")
-                    .icon(IconName::Globe)
-                    .description(
-                        "没有代理时所有账号都直连 Steam。支持 HTTP、HTTPS 和 SOCKS5 代理，只有 Steam 的流量走代理。",
-                    )
-                    .children(|_| {});
+                ui.empty("还没有代理").icon(IconName::Globe).description("所有账号直连 Steam").children(|_| {});
                 return;
             }
             stats(ui, cx);
             self.filters(ui, cx, &mut act);
             self.table(ui, cx, &mut act);
-            footer(ui, "没单独绑定的账号自动从启用的代理里分，同一个账号一直用同一个，连不上 Steam 才自动换");
+            footer(ui, "");
         });
         self.proxy_dialog(ui, cx);
         self.import_dialog(ui, cx);
@@ -380,14 +375,14 @@ impl ProxiesPage {
                 });
             });
             half(ui, |ui| {
-                ui.field("每分钟最多登录几次").description("超过就排队，0 为不限。").children(|ui| {
+                ui.field("每分钟登录上限（0 为不限）").children(|ui| {
                     ui.number_input(&mut form.logins_per_minute, 0..=10_000).no_steppers().w_fill();
                 });
             });
         });
         if form.kind == Kind::Rotating {
             ui.field("IP 数量")
-                .description("填了就给每个账号固定一个 IP：地址或用户名里用 {n} 写编号的位置，webshare 的 -rotate 会自动换。0 为每次连接都换。")
+                .description("地址或用户名里用 {n} 写编号，给每个账号固定一个 IP。0 为每次连接都换。")
                 .children(|ui| {
                     ui.number_input(&mut form.pool_size, 0..=100_000).no_steppers().w(230);
                 });
@@ -432,7 +427,7 @@ impl ProxiesPage {
                 ui.row().w_fill().gap(12).children(|ui| {
                     half(ui, |ui| {
                         ui.field("用户名").children(|ui| {
-                            ui.text_input(&mut form.username).placeholder("没有就不填").w_fill();
+                            ui.text_input(&mut form.username).w_fill();
                         });
                     });
                     half(ui, |ui| {
@@ -442,7 +437,7 @@ impl ProxiesPage {
                     });
                 });
                 ui.field("备注").children(|ui| {
-                    ui.text_input(&mut form.notes).placeholder("选填，会显示在列表里").w_fill();
+                    ui.text_input(&mut form.notes).w_fill();
                 });
                 self.shared_fields(ui, cx);
             });
@@ -481,13 +476,11 @@ impl ProxiesPage {
         let mut save = false;
         ui.dialog("proxy-import").title("批量导入代理").children(|ui| {
             ui.column().w(FORM).gap(14).children(|ui| {
-                ui.text("每行一个：host:port、host:port:用户名:密码，或 socks5://用户名:密码@host:port。").muted();
-                ui.text_input(&mut self.import_text).multiline(7).max_rows(10).mono().w_fill();
-                ui.field("默认协议").description("没写 http://、https:// 或 socks5:// 前缀的行用这个。").children(
-                    |ui| {
-                        ui.select(&mut self.form.protocol, &PROTOCOLS).w(120);
-                    },
-                );
+                let input = ui.text_input(&mut self.import_text).multiline(7).max_rows(10).mono().w_fill();
+                input.placeholder("host:port:用户名:密码，一行一个");
+                ui.field("没写协议的行用").children(|ui| {
+                    ui.select(&mut self.form.protocol, &PROTOCOLS).w(120);
+                });
                 self.shared_fields(ui, cx);
             });
             save = buttons(ui, "proxy-import", "导入");
@@ -571,19 +564,17 @@ impl ProxiesPage {
                         });
                     });
                     if !id.is_empty() && !cx.data.groups.is_empty() {
-                        ui.field("给这些账户分组用").description("里面没单独设置代理的账号会用这个代理组。").children(
-                            |ui| {
-                                ui.flow().w_fill().gap(10).children(|ui| {
-                                    for group in &cx.data.groups {
-                                        let linked = cx.data.proxies.account_groups.get(&group.id);
-                                        let mut on = linked.is_some_and(|linked| linked.contains(id));
-                                        if ui.checkbox(&mut on, &group.name).changed() {
-                                            link = Some((group.id.clone(), id.clone(), on));
-                                        }
+                        ui.field("给这些账户分组用").children(|ui| {
+                            ui.flow().w_fill().gap(10).children(|ui| {
+                                for group in &cx.data.groups {
+                                    let linked = cx.data.proxies.account_groups.get(&group.id);
+                                    let mut on = linked.is_some_and(|linked| linked.contains(id));
+                                    if ui.checkbox(&mut on, &group.name).changed() {
+                                        link = Some((group.id.clone(), id.clone(), on));
                                     }
-                                });
-                            },
-                        );
+                                }
+                            });
+                        });
                     }
                     ui.row().w_fill().gap(8).children(|ui| {
                         ui.spacer();
@@ -598,7 +589,7 @@ impl ProxiesPage {
                 }
                 None => {
                     if cx.data.proxies.groups.is_empty() {
-                        ui.text("还没有代理组。建好以后，可以给账户分组或单个账号指定用哪一组代理。").muted();
+                        ui.text("还没有代理组").muted();
                     } else {
                         ui.column().w_fill().bordered().rounded_lg().children(|ui| {
                             for (at, group) in cx.data.proxies.groups.iter().enumerate() {

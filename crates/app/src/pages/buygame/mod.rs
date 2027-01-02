@@ -394,31 +394,24 @@ impl BuyGamePage {
         let seats = seats(cx);
         self.selected.retain(|key| seats.iter().any(|seat| seat.key == *key));
         ui.scroll().fill().px(24).pt(24).pb(LOG_ROOM).gap(14).children(|ui| {
-            ui.column().w_fill().gap(4).children(|ui| {
-                ui.title("买游戏");
-                ui.row().gap(16).children(|ui| {
-                    let counts = [
-                        ("在线账户", seats.len()),
-                        ("已选账户", self.selected.len()),
-                        ("游戏", self.games.len()),
-                        ("待核实", self.holds.len()),
-                    ];
-                    for (label, count) in counts {
-                        ui.text(format_args!("{label}：{count}")).text_sm().muted();
-                    }
-                });
-            });
+            ui.title("买游戏");
+            // 还没买过时没有结果,只有左边的表单
+            let any = self.task.is_some() || !self.holds.is_empty();
             // 和网页版一样,窗口够宽才分左右两栏
             if ui.window_size().0 >= 1280.0 {
                 // 两栏一样宽,不被里面的内容撑开
                 let half = (ui.window_size().0 + self.gained - SIDEBAR - 2.0 * 24.0 - 16.0) / 2.0;
                 ui.row().w_fill().gap(16).items_start().children(|ui| {
                     ui.column().w(half).children(|ui| self.form(ui, cx, &seats));
-                    ui.column().w(half).children(|ui| self.results(ui, cx));
+                    if any {
+                        ui.column().w(half).children(|ui| self.results(ui, cx));
+                    }
                 });
             } else {
                 self.form(ui, cx, &seats);
-                self.results(ui, cx);
+                if any {
+                    self.results(ui, cx);
+                }
             }
         });
         self.confirm(ui, cx);
@@ -426,8 +419,6 @@ impl BuyGamePage {
 
     fn form(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, seats: &[Seat]) {
         ui.card().p(16).gap(10).children(|ui| {
-            ui.heading("购买配置");
-            ui.text("购买账户（可多选；价格按第一个选的账号所在区域解析）").text_sm().muted();
             ui.row().w_fill().gap(6).items_center().children(|ui| {
                 if seats.is_empty() {
                     return log_in_first(ui, cx);
@@ -453,15 +444,13 @@ impl BuyGamePage {
             let viewer = picked.first();
             self.reprice(cx, viewer);
 
-            ui.text("游戏 subid（packageid）").text_sm().muted();
             ui.row().w_fill().gap(6).items_center().children(|ui| {
-                let hint = "输入 subid 回车添加，可逗号分隔多个";
+                let hint = "游戏的 subid，多个用逗号隔开";
                 let entered = ui.text_input(&mut self.typed).placeholder(hint).w_fill().response().submitted();
                 if ui.button("添加").outline().clicked() || entered {
                     self.add(ui, cx, viewer);
                 }
             });
-            ui.text("subid（包 ID）可在 SteamDB / 商店页查到。").text_sm().muted();
             self.game_list(ui, viewer.and_then(|seat| seat.currency));
             self.actions(ui, cx, &picked);
         });
@@ -469,9 +458,6 @@ impl BuyGamePage {
 
     fn game_list(&mut self, ui: &mut Ui<'_>, currency: Option<i64>) {
         if self.games.is_empty() {
-            ui.row().w_fill().py(20).justify_center().children(|ui| {
-                ui.text("还没有添加游戏，输入 subid 添加").text_sm().muted();
-            });
             return;
         }
         let columns = [
@@ -492,7 +478,9 @@ impl BuyGamePage {
             line.text(game.id).muted();
             match &game.found {
                 None => line.text("解析中…").muted(),
-                Some(Ok(package)) => line.text(price_of(package, currency)).truncate(),
+                Some(Ok(package)) => {
+                    line.text(price_of(package, currency)).truncate().tooltip("按第一个选的账号所在区域算")
+                }
                 Some(Err(error)) => line.text(error).text_color(danger).truncate().tooltip(error),
             };
             line.cell(|ui| {
@@ -529,14 +517,11 @@ impl BuyGamePage {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.heading("购买结果");
                 ui.spacer();
-                let summary = self.task.as_ref().map_or_else(|| "未开始".to_owned(), Task::summary);
+                let summary = self.task.as_ref().map(Task::summary).unwrap_or_default();
                 ui.text(summary).text_sm().muted();
             });
             self.hold_list(ui, cx);
             let Some(task) = &self.task else {
-                ui.row().w_fill().py(20).justify_center().children(|ui| {
-                    ui.text("选择账户与游戏后点击「购买」").text_sm().muted();
-                });
                 return;
             };
             let columns = [

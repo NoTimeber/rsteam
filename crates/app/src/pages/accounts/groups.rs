@@ -101,11 +101,6 @@ impl Groups {
 
     pub fn list(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, act: &mut Option<Act>) {
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let (groups, all) = (cx.data.groups.len(), cx.data.rows.len());
-            let grouped = cx.data.rows.iter().filter(|row| !cx.group_name(&row.group_id).is_empty()).count();
-            let left = all - grouped;
-            ui.text(format_args!("共 {groups} 个分组 · {grouped} 个账户已分组 · {left} 个未分组")).muted().truncate();
-            ui.spacer();
             let search = ui.text_input(&mut self.search).placeholder("请输入关键词").icon(IconName::Search);
             search.clearable().small().w(240);
         });
@@ -113,11 +108,7 @@ impl Groups {
         let shown: Vec<usize> =
             (0..cx.data.groups.len()).filter(|at| cx.data.groups[*at].name.to_lowercase().contains(&search)).collect();
         if shown.is_empty() {
-            let text = if search.is_empty() {
-                "还没有分组，点右上角「创建账户分组」"
-            } else {
-                "没有匹配的分组"
-            };
+            let text = if search.is_empty() { "还没有分组" } else { "没有匹配的分组" };
             ui.empty(text).icon(IconName::Folder).children(|_| {});
             return;
         }
@@ -152,25 +143,17 @@ impl Groups {
     pub fn editor(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, id: &str, act: &mut Option<Act>) {
         ui.column().w_fill().p(16).gap(12).bg_surface().bordered().rounded_lg().children(|ui| {
             let mut entered = false;
-            let buttons = ui.row().w_fill().gap(8).items_center();
-            let save = buttons.children(|ui| {
-                ui.text("分组详情").font_semibold();
-                ui.spacer();
-                if ui.button("返回").small().outline().clicked() {
-                    *act = Some(Act::Go(View::Groups));
-                }
-                let ready = self.ready(cx, id);
-                ui.button("保存").small().primary().disabled(!ready).clicked()
-            });
+            let mut save = false;
             ui.row().w_fill().gap(24).items_start().children(|ui| {
                 ui.column().w(260).gap(6).children(|ui| {
                     ui.text("名称").text_sm().muted();
                     entered = ui.text_input(&mut self.name).max_length(20).w_fill().submitted();
                 });
                 ui.column().w_fill().gap(6).children(|ui| {
-                    ui.text("代理组").text_sm().muted();
+                    let help = "和账户自己绑定的代理合在一起用；都没有就用代理池。代理组删了或空了会拒绝登录";
+                    ui.text("代理组").text_sm().muted().tooltip(help);
                     if cx.data.proxies.groups.is_empty() {
-                        ui.text("还没有代理组，到「代理管理」里建。").muted();
+                        ui.text("还没有代理组").muted();
                     }
                     ui.flow().w_fill().py(6).gap(12).children(|ui| {
                         for group in &cx.data.proxies.groups {
@@ -183,14 +166,18 @@ impl Groups {
                         }
                     });
                 });
+                ui.row().gap(8).children(|ui| {
+                    if ui.button("返回").small().outline().clicked() {
+                        *act = Some(Act::Go(View::Groups));
+                    }
+                    let ready = self.ready(cx, id);
+                    save = ui.button("保存").small().primary().disabled(!ready).clicked();
+                });
             });
             if !gone(cx, &self.links).is_empty() {
                 ui.alert("关联的代理组已删除，没单独指定代理的成员会拒绝登录。请重新选，或取消勾选改用代理池。")
                     .warning();
             }
-            let help = "成员会通过勾选的代理组登录，和账户自己绑定的代理合在一起用。不勾就只用账户自己的，没有就用代理池。\
-                        代理组删了或空了会拒绝登录，不会改用代理池。";
-            ui.text(help).text_sm().muted().w_fill();
             if (save || entered) && self.ready(cx, id) {
                 self.save(ui, cx, id);
             }
@@ -251,11 +238,7 @@ impl Groups {
             }
         });
         if rows.is_empty() {
-            let text = if search.is_empty() {
-                "这个分组还没有账户，点「添加账户」"
-            } else {
-                "没有匹配的账户"
-            };
+            let text = if search.is_empty() { "这个分组还没有账户" } else { "没有匹配的账户" };
             ui.empty(text).icon(IconName::Users).children(|_| {});
             return;
         }
@@ -344,13 +327,10 @@ impl Groups {
             let names = names_of(&others, &form.picked);
             let moving = others.iter().filter(|row| form.picked.contains(&row.key) && !row.group_id.is_empty()).count();
             if moving > 0 {
-                ui.text(format_args!("有 {moving} 个现在在别的分组，添加后会移过来（一个账户只能在一个分组）。"))
-                    .text_sm()
-                    .muted();
+                ui.text(format_args!("其中 {moving} 个会从别的分组移过来")).text_sm().muted();
             }
             // 右下角留给运行日志的按钮
             ui.row().w_fill().pr(48).gap(8).items_center().children(|ui| {
-                ui.text(format_args!("已选 {} 个 · 共 {} 个可添加", names.len(), others.len())).muted();
                 ui.spacer();
                 if ui.button("取消").outline().clicked() {
                     ui.close_dialog(ADD);

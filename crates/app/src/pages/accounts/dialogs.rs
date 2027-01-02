@@ -201,8 +201,7 @@ impl AccountsPage {
             });
             ui.column().w(460).gap(10).children(|ui| match format {
                 Format::Logins => {
-                    ui.text("有账号、密码和 sharedSecret，用「导入 CSV」可以直接导回来。maFile 不在里面，要另外备份。")
-                        .muted();
+                    ui.text("不含 maFile，要另外备份。").muted();
                     if logins > 0 {
                         ui.alert("密码是明文，拿到文件的人就能登录这些账号，不要发给别人。").warning();
                     }
@@ -212,8 +211,7 @@ impl AccountsPage {
                     }
                 }
                 Format::List => {
-                    let hint = "有账号、分组、会话、SteamID、国家和余额，给人看的。没有密码，不能再导入。";
-                    ui.text(hint).muted();
+                    ui.text("不含密码，不能再导入。").muted();
                 }
             });
             ui.row().w_fill().gap(8).children(|ui| {
@@ -286,9 +284,8 @@ impl AccountsPage {
         let form = &mut self.text_import;
         let mut items = None;
         ui.dialog("import").title("导入账户").children(|ui| {
-            ui.text("账号----密码，一行一个。已有的账号会更新密码，其它账号不受影响。").muted();
             let input = ui.text_input(&mut form.text).multiline(8).max_rows(12).mono();
-            input.placeholder("account1----password1").w(460).autofocus();
+            input.placeholder("账号----密码，一行一个").w(460).autofocus();
             if !form.error.is_empty() {
                 ui.alert(&form.error).danger();
             }
@@ -321,12 +318,10 @@ impl AccountsPage {
         let plan = &self.csv;
         let mut go = false;
         ui.dialog("import-csv").title("导入 CSV").children(|ui| {
-            let hint = "第一行是表头 username,password,sharedSecret，之后一行一个账号；sharedSecret 可以留空。";
             ui.column().w(460).gap(8).children(|ui| {
-                ui.text(hint).muted();
                 if !plan.error.is_empty() {
-                    ui.text(format_args!("{} 没有导入，改好后重新选择：", plan.file));
-                    ui.alert(&plan.error).danger();
+                    ui.alert(&plan.error).title(format_args!("{} 没有导入", plan.file)).danger();
+                    ui.text("表头：username,password,sharedSecret").muted();
                     return;
                 }
                 let total = plan.items.len();
@@ -339,7 +334,7 @@ impl AccountsPage {
                     plan.file
                 ));
                 if existing > 0 {
-                    ui.text("已有的账号会更新密码和 sharedSecret（文件里留空的不动），其它账号不受影响。");
+                    ui.text("已有的账号会更新密码和 sharedSecret，文件里留空的不动。");
                 }
             });
             ui.row().w_fill().gap(8).children(|ui| {
@@ -370,11 +365,6 @@ impl AccountsPage {
         let form = &mut self.new_group;
         let mut create = false;
         ui.dialog("new-group").title("创建账户分组").children(|ui| {
-            match &form.names[..] {
-                [] => {}
-                [one] => drop(ui.text(format_args!("建好后把 {one} 移进去")).muted()),
-                many => drop(ui.text(format_args!("建好后把选中的 {} 个账户移进去", many.len())).muted()),
-            }
             let input = ui.text_input(&mut form.name).placeholder("分组名称").max_length(20).w(460).autofocus();
             let entered = input.submitted();
             ui.row().w_fill().gap(8).children(|ui| {
@@ -382,7 +372,10 @@ impl AccountsPage {
                 if ui.button("取消").outline().clicked() {
                     ui.close_dialog("new-group");
                 }
-                let label = if form.names.is_empty() { "创建" } else { "创建并移入" };
+                let label = match form.names.len() {
+                    0 => "创建".to_owned(),
+                    count => format!("创建并移入 {count} 个账户"),
+                };
                 let ready = !form.name.trim().is_empty();
                 create = (ui.button(label).primary().disabled(!ready).clicked() || entered) && ready;
             });
@@ -478,9 +471,9 @@ impl AccountsPage {
                 routes.item(Route::Bind, "指定代理");
             });
             let hint = match form.route {
-                Route::Pool => "账户分组关联了代理组就用那些，否则从没被单独绑定的代理里自动分。连不上会自动换；添加过代理后，没有可用的就拒绝登录，不直连。",
-                Route::Direct => "这些账号不走代理。",
-                Route::Bind => "选代理或代理组。连不上时只在选的里面换；全停用或删光时会拒绝登录，不会改用别的代理，也不会直连。",
+                Route::Pool => "优先用账户分组关联的代理组。添加过代理后，没有可用的就拒绝登录，不直连。",
+                Route::Direct => "会用你的真实 IP。",
+                Route::Bind => "全停用或删光时会拒绝登录，不直连。",
             };
             ui.column().w(440).children(|ui| {
                 ui.text(hint).muted();

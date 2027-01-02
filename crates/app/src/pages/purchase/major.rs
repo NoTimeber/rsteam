@@ -356,8 +356,8 @@ impl MajorSheet {
             return self.history(ui);
         }
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            let at = self.prices.at().map(|at| at.format("价格更新于 %Y-%m-%d %H:%M:%S").to_string());
-            ui.text(at.as_deref().unwrap_or("还没查过价格")).text_sm().muted();
+            let at = self.prices.at().map(|at| at.format("更新于 %Y-%m-%d %H:%M:%S").to_string());
+            ui.text(at.unwrap_or_default()).text_sm().muted();
             ui.spacer();
             let tip = "用一个在线账号进 CS2 查最新价格。查到的会存下来，兑换前也会自动再核对";
             let button = ui.button("刷新价格").small().outline().loading(self.loading_prices);
@@ -396,7 +396,7 @@ impl MajorSheet {
         if found.is_empty() {
             let text = match () {
                 () if self.loading_prices => "正在查贴纸价格…",
-                () if self.prices.stickers.is_empty() => "点「刷新价格」查一次，以后打开软件都能直接用",
+                () if self.prices.stickers.is_empty() => "还没有贴纸价格",
                 () => "没有匹配的贴纸",
             };
             ui.text(text).muted();
@@ -498,7 +498,6 @@ impl MajorSheet {
         });
         let choices: Vec<Choice> = choices.collect();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            ui.text("兑换账户").text_sm().muted();
             self.picker.show(ui, cx, selected, &choices, "请选择在线账户");
             if ui.button("全选").small().ghost().clicked() {
                 *selected = seats.iter().map(|seat| seat.key.clone()).collect();
@@ -507,11 +506,7 @@ impl MajorSheet {
                 selected.clear();
             }
         });
-        if picked.is_empty() {
-            ui.row().w_fill().py(20).justify_center().children(|ui| {
-                ui.text("先选择兑换账户，再从贴纸列表加入购物车").text_sm().muted();
-            });
-        } else {
+        if !picked.is_empty() {
             ui.column().w_fill().children(|ui| self.table(ui, &picked));
             self.summary(ui, &filled);
         }

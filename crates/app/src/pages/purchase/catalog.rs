@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Local};
 use cpui::{IconName, Ui};
 use steam::shop::items::Item;
 
@@ -20,7 +19,6 @@ const PRICES: &str = "purchase-prices";
 
 pub struct View<'v> {
     pub shelf: &'v Shelf,
-    pub rates: &'v Rates,
     pub picked: &'v [Seat],
     /// `None` 是占满
     pub height: Option<f32>,
@@ -95,21 +93,6 @@ impl CatalogPanel {
             ui.spacer();
             ui.text_input(&mut self.search).placeholder("搜索商品名称 / 类型 / 编号").clearable().w(280);
         });
-        let fetched = view.shelf.catalog.as_ref().filter(|catalog| catalog.fetched_at > 0);
-        let fetched = fetched.and_then(|catalog| DateTime::from_timestamp(catalog.fetched_at, 0));
-        let rate = match view.rates.rates.get(currency) {
-            Some(rate) => format!("汇率参考：1 USD = {rate:.4} {currency}"),
-            None if view.rates.rates.is_empty() => "汇率：还没有".to_owned(),
-            None => format!("汇率参考：{} 个币种", view.rates.rates.len()),
-        };
-        // 游戏、已选账号数在页面标题下面已经有了
-        ui.flow().w_fill().gap(12).children(|ui| {
-            ui.text(format_args!("当前币种：{currency}")).text_sm().muted();
-            ui.text(rate).text_sm().muted().tooltip(format_args!("来源 {}，以 USD 为基准", steam::rates::SOURCE));
-            let fetched = fetched.map(|time| time.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string());
-            let fetched = format!("更新时间：{}", fetched.as_deref().unwrap_or("—"));
-            ui.text(fetched).text_sm().muted().tooltip("价格来自 GC 商品目录");
-        });
         if !view.shelf.error.is_empty() {
             ui.alert(&view.shelf.error).danger();
         }
@@ -120,7 +103,7 @@ impl CatalogPanel {
             let text = match &view.shelf.catalog {
                 _ if view.shelf.loading => "正在查商品目录…",
                 Some(_) => "没有匹配当前搜索条件的商品",
-                None => "当前没有本地商品缓存，请点「刷新商品」后再使用",
+                None => "还没有商品目录",
             };
             ui.row().w_fill().p(16).children(|ui| {
                 ui.text(text).muted();
@@ -135,16 +118,6 @@ impl CatalogPanel {
             None => frame.h_fill(),
         };
         frame.children(|ui| {
-            line(ui).children(|ui| {
-                ui.text("商品").text_sm().muted().w_fill();
-                ui.row().w(PRICE).justify_end().children(|ui| {
-                    ui.text("价格").text_sm().muted();
-                });
-                ui.row().w(ACTIONS).justify_end().children(|ui| {
-                    ui.text("操作").text_sm().muted();
-                });
-            });
-            ui.separator();
             ui.list(rows.len()).row_height(ITEM_ROW).h_fill().show(|ui, at| match &rows[at] {
                 Row::Group(category, count) => {
                     let open = !self.collapsed.contains(*category);
@@ -188,6 +161,7 @@ impl CatalogPanel {
                                 ui.open_dialog(PRICES);
                             }
                             let button = ui.button("加入购物车").small().outline().disabled(view.picked.is_empty());
+                            let button = if view.picked.is_empty() { button.tooltip("先选账户") } else { button };
                             if button.clicked() {
                                 click = Some(Click::Add(item.def_index));
                             }

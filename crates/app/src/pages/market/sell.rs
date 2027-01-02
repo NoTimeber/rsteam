@@ -193,24 +193,14 @@ impl SellTab {
 
     /// 还没选账号。
     fn choose(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &Tools<'_>) {
-        panel(
-            ui,
-            "库存",
-            self,
-            |_, _| {},
-            |ui, this| {
-                this.toolbar(ui, cx, tools, "");
-                ui.text("先选一个账号，选好后读取它的库存").muted();
-            },
-        );
+        panel(ui, "库存", self, |_, _| {}, |ui, this| this.toolbar(ui, cx, tools, ""));
     }
 
     fn inventory(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>, seat: &Seat) {
         let side = |ui: &mut Ui<'_>, this: &mut Self| {
             let Some(stacks) = &this.stacks else { return };
             let sellable: u32 = stacks.iter().map(|stack| stack.sellable).sum();
-            let iso = crate::money::iso(seat.currency);
-            let text = format!("{} 种 · 共 {} 件，可出售 {sellable} 件 · 币种 {iso}", stacks.len(), this.pieces);
+            let text = format!("可出售 {sellable} / {} 件", this.pieces);
             ui.text(text).text_sm().muted();
         };
         panel(ui, "库存", self, side, |ui, this| {
@@ -236,7 +226,7 @@ impl SellTab {
             if shown.is_empty() {
                 let text = match () {
                     () if stacks.is_empty() => "这个账号没有这个游戏的物品",
-                    () if word.is_empty() => "没有可出售的物品，关掉「只看可出售」看全部",
+                    () if word.is_empty() => "没有可出售的物品",
                     () => "没有符合条件的物品",
                 };
                 ui.text(text).muted();
@@ -279,7 +269,7 @@ impl SellTab {
             if name.is_empty() {
                 return;
             }
-            ui.text_input(&mut self.search).placeholder("搜物品：中文或英文名").clearable().w(200);
+            ui.text_input(&mut self.search).placeholder("搜索物品").clearable().w(200);
             let mut only = !self.all;
             if ui.switch(&mut only, "只看可出售").changed() {
                 self.all = !only;
@@ -288,27 +278,23 @@ impl SellTab {
     }
 
     fn waiting(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>, seat: &Seat) {
+        if self.pending.is_empty() {
+            return;
+        }
         let topic = |one: &Pending| Topic { currency: seat.currency, app: one.stack.app, name: one.stack.name.clone() };
         for one in &self.pending {
             tools.quotes.want(cx, &seat.name, &topic(one));
         }
         tools.icons(cx, self.pending.iter().map(|one| one.stack.icon.as_str()));
-        let sums = pending::totals(&self.pending);
-        let title = format!("待上架（{} 种，{} 件）", self.pending.len(), sums.pieces);
         let mut refresh_all = false;
         let side = |ui: &mut Ui<'_>, this: &mut Self| {
-            let ready = !this.pending.is_empty() && !this.busy();
+            let ready = !this.busy();
             refresh_all = ui.button("全部刷新").small().ghost().disabled(!ready).clicked();
             if ui.button("清空").small().ghost().disabled(!ready).clicked() {
                 this.pending.clear();
             }
         };
-        panel(ui, title, self, side, |ui, this| {
-            if this.pending.is_empty() {
-                let text = "在上面的库存里勾选要卖的物品；同名的是一行，填数量和单件价（买家付和到手填一个，另一个按 Steam 手续费自动算）";
-                ui.text(text).text_sm().muted();
-                return;
-            }
+        panel(ui, "待上架", self, side, |ui, this| {
             let busy = this.busy();
             let mut act = None;
             for (at, one) in this.pending.iter_mut().enumerate() {
@@ -773,7 +759,7 @@ fn row(
                 ui.text(issue).text_sm().text_color(warning);
             }
         } else {
-            ui.text("参考价还没查到，查到后显示盘口").text_sm().muted();
+            ui.text("参考价还没查到").text_sm().muted();
         }
         let label = if one.chart { "收起走势" } else { "走势" };
         if ui.button(label).small().outline().clicked() {

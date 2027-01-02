@@ -108,7 +108,7 @@ impl Search {
     }
 
     fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        let hint = "搜商品：输中文或英文名，如 千瓦、红线 久经、Mann Co. Key；也能粘贴商品链接";
+        let hint = "商品的中英文名或链接";
         let input = ui.text_input(&mut self.text).placeholder(hint).clearable().w_fill().response();
         if input.changed() {
             self.product = None;
@@ -278,16 +278,6 @@ impl BuyTab {
     pub fn show(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, tools: &mut Tools<'_>) {
         self.selected.retain(|key| tools.seat(key).is_some());
         let picked: Vec<Seat> = self.selected.iter().filter_map(|key| tools.seat(key)).cloned().collect();
-        let currency = picked.first().map(|seat| seat.currency);
-        let count = self.orders.values().map(Vec::len).sum::<usize>();
-        ui.row().gap(16).children(|ui| {
-            let currency = currency.map_or("未选", |id| crate::money::iso(id));
-            for text in
-                [format!("已选账户：{}", picked.len()), format!("币种：{currency}"), format!("我的求购：{count}")]
-            {
-                ui.text(text).text_sm().muted();
-            }
-        });
         // 和网页版一样,窗口够宽才分左右两栏
         if ui.window_size().0 >= 1280.0 {
             ui.row().w_fill().gap(14).items_start().children(|ui| {
@@ -312,7 +302,6 @@ impl BuyTab {
                 // 没选账号也能看行情,用第一个在线的
                 let viewer = picked.first().or(tools.seats.first()).cloned();
                 let mut again = false;
-                ui.text("商品").text_sm().muted();
                 ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.column().w_fill().children(|ui| this.search.show(ui, cx));
                     again = ui.button("查行情").outline().disabled(this.search.product.is_none()).clicked();
@@ -345,9 +334,8 @@ impl BuyTab {
             kind: seat.currency,
         });
         let choices: Vec<Choice> = choices.collect();
-        ui.text("求购账户（可多选，限同一币种）").text_sm().muted();
         ui.row().w_fill().gap(6).items_center().children(|ui| {
-            self.picker.show(ui, cx, &mut self.selected, &choices, "选账号");
+            self.picker.show(ui, cx, &mut self.selected, &choices, "选账号，限同一币种");
             if ui.button("全选").small().ghost().clicked() {
                 let mut usable = tools.seats.iter().filter(|seat| seat.currency != 0).peekable();
                 let target = currency.or(usable.peek().map(|seat| seat.currency));
@@ -432,11 +420,11 @@ impl BuyTab {
         let filled: u64 = counts.iter().filter_map(|(_, count)| *count).map(u64::from).sum();
         ui.row().w_fill().gap(12).children(|ui| {
             ui.column().w_fill().gap(4).children(|ui| {
-                ui.text("每件求购价").text_sm().muted();
+                ui.text("单价").text_sm().muted();
                 ui.text_input(&mut self.price).placeholder("0.00").w_fill();
             });
             ui.column().w_fill().gap(4).children(|ui| {
-                ui.text("求购数量").text_sm().muted();
+                ui.text("数量").text_sm().muted();
                 if self.fill {
                     ui.text_input(&mut filled.to_string()).disabled(true).w_fill();
                 } else {
@@ -445,10 +433,9 @@ impl BuyTab {
             });
         });
         let tip = "不看上面的数量，每个账号各自按「余额 ÷ 单价」取整挂满";
-        ui.checkbox(&mut self.fill, "各账号按余额挂满（每个账号单独取最大数量）").tooltip(tip);
+        ui.checkbox(&mut self.fill, "各账号按余额挂满").tooltip(tip);
         if self.fill && !counts.is_empty() {
             ui.column().w_fill().p(12).gap(4).bg_muted().rounded_md().children(|ui| {
-                ui.text(format_args!("各账号按余额挂满，合计约 {filled} 件")).text_sm().muted();
                 for (seat, count) in &counts {
                     ui.row().w_fill().gap(8).children(|ui| {
                         ui.text(&seat.name).text_sm().truncate().w_fill();
@@ -513,7 +500,9 @@ impl BuyTab {
                 this.load(cx, picked.iter().map(|seat| (seat.key.clone(), seat.name.clone())).collect());
             }
         };
-        panel(ui, "我的求购单", self, refresh, |ui, this| {
+        let count = self.orders.values().map(Vec::len).sum::<usize>();
+        let title = if count > 0 { format!("我的求购单 {count}") } else { "我的求购单".to_owned() };
+        panel(ui, &title, self, refresh, |ui, this| {
             if !this.order_error.is_empty() && ui.alert(&this.order_error).danger().closable().closed() {
                 this.order_error.clear();
             }
@@ -525,8 +514,7 @@ impl BuyTab {
             if rows.is_empty() {
                 let text = match () {
                     () if !this.loading.is_empty() => "正在读取…",
-                    () if picked.is_empty() => "先选账号，再点刷新",
-                    () if this.orders.is_empty() => "点刷新，从 Steam 读选中账号的求购单",
+                    () if this.orders.is_empty() => return,
                     () => "没有挂着的求购单",
                 };
                 ui.text(text).text_sm().muted();

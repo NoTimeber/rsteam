@@ -208,7 +208,6 @@ pub fn show(
         }
     });
     plot(ui, &points, range.bucket(), mine, topic.currency);
-    ui.text("成交价是每个时段的中位价，数据来自 Steam，5 分钟内不重复查。").text_sm().muted();
 }
 
 fn plot(ui: &mut Ui<'_>, points: &[Point], bucket: i64, mine: Option<i64>, currency: i64) {

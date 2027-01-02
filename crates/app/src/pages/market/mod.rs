@@ -128,20 +128,22 @@ fn thumb(ui: &mut Ui<'_>, icons: &Icons, url: &str) {
     });
 }
 
-/// 一块卡片:标题、右边的内容、下面的内容。
+/// 一块卡片:标题、右边的内容、下面的内容。标签页上已经写了名字的,标题可以是空的。
 fn panel<S>(
     ui: &mut Ui<'_>,
-    title: impl std::fmt::Display,
+    title: &str,
     state: &mut S,
     side: impl FnOnce(&mut Ui<'_>, &mut S),
     body: impl FnOnce(&mut Ui<'_>, &mut S),
 ) {
     ui.card().p(16).gap(12).children(|ui| {
-        ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.heading(title);
-            ui.spacer();
-            side(ui, state);
-        });
+        if !title.is_empty() {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.heading(title);
+                ui.spacer();
+                side(ui, state);
+            });
+        }
         body(ui, state);
     });
 }
@@ -207,15 +209,10 @@ impl MarketPage {
         let Self { tab, buy, sell, listings, deals, quotes, icons, range } = self;
         let mut tools = Tools { seats: seats(cx), quotes, icons, range };
         ui.column().fill().px(24).pt(24).gap(12).children(|ui| {
-            ui.row().w_fill().gap(12).items_center().children(|ui| {
-                ui.title("市场");
-                ui.spacer();
-                ui.text(format_args!("在线账户：{}", tools.seats.len())).text_sm().muted();
-            });
+            ui.title("市场");
             ui.tabs(tab, &TABS).line();
             if tools.seats.is_empty() {
-                let text = "先到「账户管理」登录账号，再回来。";
-                nobody_online(ui, cx, IconName::User, text);
+                nobody_online(ui, cx, IconName::User);
                 return;
             }
             ui.key(*tab as usize, |ui| {

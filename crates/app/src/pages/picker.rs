@@ -102,7 +102,6 @@ impl AccountPicker {
         }
         let of: HashMap<&str, &str> =
             cx.data.rows.iter().map(|row| (row.key.as_str(), row.group_id.as_str())).collect();
-        ui.text("按分组选").text_sm().muted();
         ui.scroll().w_fill().max_h(GROUPS).children(|ui| {
             ui.flow().w_fill().gap(6).children(|ui| {
                 for group in &cx.data.groups {
@@ -166,7 +165,6 @@ impl AccountPicker {
                     toggle(picked, &choice.key);
                 }
             });
-            ui.text(format_args!("已选 {} 个，共 {} 个", picked.len(), choices.len())).text_sm().muted();
         });
     }
 }

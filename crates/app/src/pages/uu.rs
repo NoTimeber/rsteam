@@ -181,10 +181,7 @@ impl UuPage {
         ui.column().fill().p(24).gap(14).children(|ui| {
             self.header(ui, cx);
             if self.view.accounts.is_empty() && self.view.loose.is_empty() {
-                ui.empty("还没有悠悠 Token")
-                    .icon(IconName::Truck)
-                    .description("点右上角「获取 Token」。拿到后按它绑定的 SteamID 自动找「账户管理」里的账号。")
-                    .children(|_| {});
+                ui.empty("还没有悠悠 Token").icon(IconName::Truck).children(|_| {});
                 return;
             }
             self.offline(ui, cx);
@@ -217,7 +214,7 @@ impl UuPage {
                     }
                 });
             });
-            footer(ui, "软件开着才会自动发货和上架。网页版的自动发货要关掉，两边别同时开");
+            footer(ui, "别和网页版同时开自动发货");
         });
         self.form.show(ui, cx);
         self.dialogs(ui, cx);
@@ -227,20 +224,14 @@ impl UuPage {
     }
 
     fn header(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
-        let accounts = &self.view.accounts;
-        let online = accounts.iter().filter(|account| *cx.status(&account.key) == Status::Online).count();
-        let delivered: u32 = accounts.iter().flat_map(|account| &account.jobs).map(|job| job.delivered).sum();
-        let count = accounts.len();
-        let text = format!(
-            "已绑定 {count}　在线 {online} / {count}　这次发货 {delivered}　轮询 {}",
-            interval_text(self.view.interval)
-        );
+        let jobs = self.view.accounts.iter().flat_map(|account| &account.jobs);
+        let delivered: u32 = jobs.map(|job| job.delivered).sum();
         let narrow = ui.window_size().0 < 1100.0;
-        ui.row().w_fill().gap(8).items_end().children(|ui| {
-            ui.column().gap(2).children(|ui| {
-                ui.title("UU发货");
-                ui.text(text).text_sm().muted();
-            });
+        ui.row().w_fill().gap(8).items_center().children(|ui| {
+            ui.title("UU发货");
+            if delivered > 0 {
+                ui.badge(format_args!("已发 {delivered}")).success().tooltip("这次打开软件以来");
+            }
             ui.spacer();
             if !narrow {
                 self.interval(ui, cx);
@@ -502,7 +493,7 @@ fn account_row(
 /// 悠悠昵称,token 过期了标出来。
 fn seller(ui: &mut Ui<'_>, account: &Account) {
     let nickname = if account.nickname.is_empty() { "（无昵称）" } else { &account.nickname };
-    let text = ui.text(format_args!("悠悠：{nickname}")).text_sm().muted().truncate();
+    let text = ui.text(nickname).text_sm().muted().truncate();
     if let Some(expires) = account.expires {
         text.tooltip(format_args!("Token 有效期到 {}", expires.format("%Y-%m-%d %H:%M")));
         if expires < Local::now() {
@@ -593,7 +584,6 @@ fn loose_row(
         let name = [&token.nickname, &token.user_id].into_iter().find(|name| !name.is_empty());
         ui.column().w(if widths.narrow { 110 } else { 170 }).children(|ui| {
             ui.text(name.map_or("（无昵称）", String::as_str)).truncate();
-            ui.text("悠悠 Token").text_sm().muted();
         });
         ui.row().w(80).children(|ui| badge(ui, tag, Tone::Plain, ""));
         ui.text(&hint).text_sm().muted().truncate().w_fill().tooltip(&hint);

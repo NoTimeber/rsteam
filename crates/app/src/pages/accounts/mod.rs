@@ -196,36 +196,31 @@ impl AccountsPage {
         let account = if let View::Account(key) = &view { account(key) } else { Row::default() };
         ui.row().w_fill().gap(8).items_end().children(|ui| {
             ui.column().gap(2).children(|ui| {
-                ui.breadcrumb().children(|path| {
-                    if view == View::Accounts {
-                        path.item("账户");
-                        path.current("列表");
-                        return;
-                    }
+                // 账户、账户分组下面就是标签页,不用再写一遍在哪
+                let deep = !matches!(view, View::Accounts | View::Groups);
+                let trail = |path: &mut cpui::BreadcrumbUi<'_, '_>| {
                     if path.item("账户").clicked() {
                         *act = Some(Act::Go(View::Accounts));
                     }
                     match &view {
                         View::Account(_) => drop(path.current(&account.name)),
-                        View::Groups => {
-                            path.item("账户分组");
-                            path.current("列表");
-                        }
                         View::Group(_) => {
                             if path.item("账户分组").clicked() {
                                 *act = Some(Act::Go(View::Groups));
                             }
-                            path.item(&group);
-                            path.current("编辑");
+                            path.current(&group);
                         }
                         View::Profile => drop(path.current("设置个人资料")),
-                        View::Accounts => {}
+                        View::Accounts | View::Groups => {}
                     }
-                });
+                };
+                if deep {
+                    ui.breadcrumb().children(trail);
+                }
                 match &view {
                     View::Accounts => ui.title("账户"),
                     View::Groups => ui.title("账户分组"),
-                    View::Group(_) => ui.title(format_args!("编辑 {group}")),
+                    View::Group(_) => ui.title(&group),
                     View::Account(_) => ui.title(&account.name),
                     View::Profile => ui.title("设置个人资料"),
                 };
@@ -283,7 +278,7 @@ impl AccountsPage {
     }
 
     fn welcome(&mut self, ui: &mut Ui<'_>) {
-        ui.empty("暂无账户").icon(IconName::Users).description("点右上角「导入账户」或「导入 maFile」添加。");
+        ui.empty("暂无账户").icon(IconName::Users).children(|_| {});
     }
 
     /// 有账号等验证码时,在上面填。几个都在等就一个个来。
@@ -300,9 +295,8 @@ impl AccountsPage {
         ui.row().w_fill().px(14).py(8).gap(10).items_center().rounded_md().bg(color.alpha(0.12)).children(|ui| {
             ui.icon(IconName::Warning).text_color(color);
             ui.text(format_args!("{}：需要 Steam Guard", row.name)).font_semibold();
-            ui.text("请输入手机令牌或邮箱里的验证码").muted().truncate();
             ui.spacer();
-            let input = ui.text_input(&mut self.guard.1).placeholder("验证码").max_length(8).mono().small().w(110);
+            let input = ui.text_input(&mut self.guard.1).placeholder("手机或邮箱验证码").max_length(8).small().w(150);
             let entered = input.submitted();
             let code = self.guard.1.trim().to_uppercase();
             let sent = ui.button("提交").small().primary().disabled(code.is_empty()).clicked();

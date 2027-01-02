@@ -360,7 +360,7 @@ impl ToolApp {
     fn settings(&mut self, ui: &mut Ui<'_>) {
         // 太宽的话右边的按钮离左边的说明太远
         ui.column().w_fill().max_w(860).bg_surface().bordered().rounded_lg().children(|ui| {
-            setting(ui, "外观", "浅色、深色，或者跟着 Windows 走", |ui| {
+            setting(ui, "外观", |ui| {
                 if ui.select(&mut self.appearance, &APPEARANCES).w(160).changed() {
                     ui.set_appearance(self.appearance);
                 }
@@ -372,16 +372,15 @@ impl ToolApp {
             let usage = match memory::usage() {
                 Some(usage) => {
                     let (set, private) = (memory::megabytes(usage.working_set), memory::megabytes(usage.private));
-                    format!("工作集 {set:.1} MB，专用内存 {private:.1} MB")
+                    format!("{set:.1} MB（专用 {private:.1} MB）")
                 }
                 None => "读不到".to_owned(),
             };
-            setting(ui, "内存占用", &usage, |_| {});
+            setting(ui, "内存占用", |ui| drop(ui.text(&usage).muted()));
             ui.separator();
-            let about = "用匿名身份连一次 Steam，不登录任何账号。结果写在右下角的运行日志里。";
-            setting(ui, "Steam 连接检测", about, |ui| {
-                let button = ui.button("检测连接").icon(IconName::Globe).outline().loading(self.probing);
-                if button.clicked() && !self.probing {
+            setting(ui, "Steam 连接", |ui| {
+                let button = ui.button("检测").icon(IconName::Globe).outline().loading(self.probing);
+                if button.tooltip("不登录账号，结果写在运行日志里").clicked() && !self.probing {
                     self.core.probe();
                     self.probing = true;
                     self.write(Level::Info, "正在连接 Steam…");
@@ -718,9 +717,9 @@ mod tests {
         window.app.page = Page::Accounts;
         window.settle();
         window.shot("accounts-gone");
-        window.click(329.0, 110.0);
+        window.click(329.0, 84.0);
         window.shot("groups-gone");
-        window.click(260.0, 288.0);
+        window.click(260.0, 263.0);
         window.shot("group-gone");
     }
 
@@ -878,23 +877,23 @@ mod tests {
         let mut window = Window::new(sample(), theme::themes().1);
         window.shot("accounts-dark");
         // 点行里的空白不算勾选
-        window.click(460.0, 386.0);
+        window.click(460.0, 361.0);
         assert!(window.app.accounts.picked().is_empty());
-        window.click(254.0, 386.0);
-        window.click(254.0, 466.0);
+        window.click(254.0, 361.0);
+        window.click(254.0, 441.0);
         assert_eq!(window.app.accounts.picked(), ["demo_user01", "demo_user03"]);
         window.shot("accounts-picked");
         // 「导出选中的 2 个」
-        window.click(690.0, 66.0);
+        window.click(690.0, 45.0);
         assert_eq!(window.app.accounts.exporting(), ["demo_user01", "demo_user03"]);
         window.shot("accounts-export");
         window.press(cpui::Key::Escape);
         // 第一行的“登出”
-        window.click(1007.0, 386.0);
+        window.click(1007.0, 361.0);
         assert_eq!(window.app.statuses["demo_user01"], Status::Offline);
         // 第二行的分组菜单
         let before = window.shot("accounts-picked");
-        window.click(1031.0, 426.0);
+        window.click(1031.0, 401.0);
         assert!(before != window.shot("accounts-menu"));
     }
 
@@ -902,37 +901,37 @@ mod tests {
     fn sequence_filters_and_columns_work() {
         let mut window = Window::new(sample(), theme::themes().0);
         // 按序号勾选 2–4
-        window.click(390.0, 300.0);
+        window.click(328.0, 274.0);
         window.type_text("4");
-        window.click(456.0, 300.0);
+        window.click(394.0, 274.0);
         window.type_text("2");
-        window.click(510.0, 300.0);
+        window.click(465.0, 274.0);
         assert_eq!(window.app.accounts.picked(), ["demo_user02", "demo_user03", "demo_user04"]);
 
         let mut window = Window::new(sample(), theme::themes().0);
         let plain = window.shot("accounts-data");
-        window.click(1114.0, 300.0);
+        window.click(1114.0, 274.0);
         assert!(plain != window.shot("accounts-filter"));
         let mut window = Window::new(sample(), theme::themes().0);
-        window.click(1144.0, 300.0);
+        window.click(1144.0, 274.0);
         assert!(plain != window.shot("accounts-columns"));
         // 点分组标签按这个分组筛
         let mut window = Window::new(sample(), theme::themes().0);
-        window.click(522.0, 386.0);
+        window.click(522.0, 361.0);
         assert!(plain != window.shot("accounts-filtered"));
     }
 
     #[test]
     fn names_and_tabs_lead_to_their_pages() {
         let mut window = Window::new(sample(), theme::themes().1);
-        window.click(365.0, 386.0);
+        window.click(365.0, 361.0);
         let detail = window.shot("opened-account");
         // 面包屑回列表
         window.click(246.0, 35.0);
         assert!(detail != window.shot("opened-list"));
-        window.click(329.0, 110.0);
+        window.click(329.0, 84.0);
         let groups = window.shot("opened-groups");
-        window.click(260.0, 288.0);
+        window.click(260.0, 263.0);
         assert!(groups != window.shot("opened-group"));
     }
 
@@ -943,7 +942,7 @@ mod tests {
         window.type_text("alice----pw1\nbob----pw2");
         window.shot("import-typed");
         // “导入”按钮
-        window.click(798.0, 516.0);
+        window.click(798.0, 497.0);
         let names: Vec<&str> = window.app.data.rows.iter().map(|row| row.name.as_str()).collect();
         assert_eq!(names, ["alice", "bob"]);
         window.shot("import-done");
@@ -1001,7 +1000,7 @@ mod tests {
             drop(store);
             app.data = app.core.snapshot().unwrap();
             let mut window = Window::sized(app, theme, size);
-            window.click(329.0, 110.0);
+            window.click(329.0, 84.0);
             let list = window.shot(&format!("groups-{name}"));
             if size != SIZE {
                 continue;
@@ -1010,17 +1009,17 @@ mod tests {
                 window.app.data.groups.iter().map(|group| group.name.clone()).collect()
             };
             // 下移第一个:还在列表页,顺序变了
-            window.click(1079.0, 296.0);
+            window.click(1079.0, 271.0);
             assert_eq!(names(&window), ["小号", "主号", "交易专用", "空的分组"]);
-            window.click(1055.0, 361.0);
+            window.click(1055.0, 336.0);
             assert_eq!(names(&window)[0], "主号");
             window.click(700.0, 740.0);
             assert!(list == window.shot("groups-back"), "还在列表页");
-            window.context.input.pointer = Some((600.0, 491.0));
+            window.context.input.pointer = Some((600.0, 466.0));
             window.settle();
             assert!(list != window.shot(&format!("groups-hover-{name}")), "放上去有底色");
             // 删除先问,没有打开分组
-            window.click(1127.0, 491.0);
+            window.click(1127.0, 466.0);
             window.shot(&format!("groups-remove-{name}"));
             window.press(cpui::Key::Escape);
             window.click(700.0, 740.0);
@@ -1091,17 +1090,17 @@ mod tests {
             };
             let mut window = Window::new(sample(), light);
             fold(&mut window);
-            aligned(&window, "align-accounts", left + 3, (300, 386));
+            aligned(&window, "align-accounts", left + 3, (274, 361));
             let id = window.app.data.groups[0].id.clone();
             window.app.accounts.open_groups(Some(&id));
             window.settle();
-            aligned(&window, "align-group", left + 3, (320, 403));
+            aligned(&window, "align-group", left + 3, (256, 339));
             window.open("add-accounts");
             aligned(&window, "align-group-add", 515, (116, 200));
 
             let mut window = with_market(light, 2, SIZE);
             fold(&mut window);
-            aligned(&window, "align-listings", left + 19, (264, 350));
+            aligned(&window, "align-listings", left + 19, (228, 314));
         }
     }
 
@@ -1287,7 +1286,7 @@ mod tests {
         }
         assert!(window.app.statuses.values().all(|status| *status == Status::Offline));
         window.shot("uu-offline");
-        window.click(1097.0, 107.0);
+        window.click(1097.0, 90.0);
         window.wait(|app| app.statuses.get("demo_user08").is_some_and(|status| *status != Status::Offline));
     }
 
@@ -1300,13 +1299,13 @@ mod tests {
         app.core.start_uu();
         app.page = Page::Uu;
         let mut window = Window::new(app, theme::themes().0);
-        window.click(849.0, 148.0);
+        window.click(849.0, 130.0);
         assert!(window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
         // 账号离线,多了一行提醒,下面的都往下挪了
-        window.click(849.0, 202.0);
+        window.click(849.0, 184.0);
         assert!(!window.app.core.store().uu_bindings().unwrap()[0].delivers(440));
         window.shot("uu-before-remove");
-        window.click(1132.0, 202.0);
+        window.click(1132.0, 184.0);
         window.shot("uu-remove");
         assert_eq!(window.app.core.uu().accounts.len(), 1, "要先确认");
         window.press(cpui::Key::Escape);
@@ -1334,8 +1333,8 @@ mod tests {
     fn market_products_can_be_searched() {
         let light = theme::themes().0;
         let mut window = with_market(light, 0, SIZE);
-        window.click(1044.0, 310.0);
-        window.click(500.0, 310.0);
+        window.click(1044.0, 224.0);
+        window.click(500.0, 224.0);
         window.type_text("kilowatt");
         assert_eq!(window.app.market.product(), None);
         let before = window.shot("market-search-empty");
@@ -1355,7 +1354,7 @@ mod tests {
         let dimmed = |window: &Window, name: &str| window.shot(name)[5];
         let mut window = with_market(light, 0, (1180.0, 2000.0));
         let plain = dimmed(&window, "market-plain");
-        window.click(1098.0, 1198.0);
+        window.click(1098.0, 1085.0);
         assert!(plain != dimmed(&window, "market-buy-confirm"));
 
         let mut window = with_market(light, 1, (1180.0, 2000.0));
@@ -1365,7 +1364,7 @@ mod tests {
         assert_eq!(window.app.market.selling(), (2, false));
 
         let mut window = with_market(light, 2, SIZE);
-        window.click(370.0, 264.0);
+        window.click(370.0, 220.0);
         assert!(plain != dimmed(&window, "market-remove-confirm"));
     }
 
@@ -1440,7 +1439,7 @@ mod tests {
         let mut window = Window::sized(app, theme::themes().0, (1300.0, 820.0));
         assert_eq!(window.app.buygame.state(), (0, 1));
         window.shot("buygame-restored");
-        window.click(1225.0, 264.0);
+        window.click(1225.0, 243.0);
         assert_eq!(window.app.buygame.state(), (0, 0));
         assert!(window.app.core.unsure_payments().unwrap().is_empty());
     }
@@ -1561,7 +1560,7 @@ mod tests {
         let mut window = Window::sized(app, theme::themes().0, (1300.0, 900.0));
         assert_eq!(window.app.wallet.state().1, 1);
         window.shot("wallet-restored");
-        window.click(1225.0, 574.0);
+        window.click(1225.0, 528.0);
         assert_eq!(window.app.wallet.state().1, 0);
         assert!(window.app.core.unsure_codes().unwrap().is_empty());
     }
@@ -1645,27 +1644,27 @@ mod tests {
         window.app.purchase.pick(&names);
         window.settle();
         let closed = window.shot("crowd-purchase");
-        window.click(1010.0, 154.0);
+        window.click(1010.0, 134.0);
         window.shot("crowd-open");
         // 点名字、点勾选框都只算一次
-        window.click(1000.0, 324.0);
+        window.click(1000.0, 280.0);
         assert_eq!(window.app.purchase.chosen().last().map(String::as_str), Some("demo_user01"));
         assert_eq!(window.app.purchase.chosen().len(), 41);
-        window.click(922.0, 324.0);
+        window.click(922.0, 280.0);
         assert_eq!(window.app.purchase.chosen(), names);
         // 搜出来再取消
-        window.click(990.0, 288.0);
+        window.click(990.0, 243.0);
         window.type_text("crowd_40");
-        window.click(1000.0, 324.0);
+        window.click(1000.0, 280.0);
         assert_eq!(window.app.purchase.chosen(), &names[..39]);
         // 点分组整组补齐,再点整组取消
-        window.click(956.0, 256.0);
+        window.click(902.0, 211.0);
         assert_eq!(window.app.purchase.chosen(), names);
-        window.click(956.0, 256.0);
+        window.click(902.0, 211.0);
         assert_eq!(window.app.purchase.chosen(), &names[..20]);
         window.shot("crowd-group-off");
-        window.click(956.0, 256.0);
-        window.click(1000.0, 324.0);
+        window.click(902.0, 211.0);
+        window.click(1000.0, 280.0);
         window.press(cpui::Key::Escape);
         window.shot("crowd-closed");
         assert_eq!(window.app.purchase.chosen().len(), 39);
@@ -1687,16 +1686,16 @@ mod tests {
         crowd(&mut window.app);
         window.app.market.pick(&[]);
         window.settle();
-        window.click(400.0, 238.0);
+        window.click(400.0, 180.0);
         window.shot("crowd-buy-groups");
-        window.click(370.0, 312.0);
+        window.click(370.0, 228.0);
         window.shot("crowd-buy-group-on");
     }
 
-    const ADD: (f32, f32) = (740.0, 279.0);
-    const SUBMIT: (f32, f32) = (1226.0, 116.0);
+    const ADD: (f32, f32) = (740.0, 192.0);
+    const SUBMIT: (f32, f32) = (1226.0, 96.0);
     const CONFIRM: (f32, f32) = (798.0, 463.0);
-    const PRICES: (f32, f32) = (662.0, 279.0);
+    const PRICES: (f32, f32) = (662.0, 192.0);
     const ADD_STICKER: (f32, f32) = (687.0, 198.0);
     const REDEEM: (f32, f32) = (1238.0, 78.0);
     const REDEEM_CONFIRM: (f32, f32) = (798.0, 578.0);
@@ -1722,7 +1721,7 @@ mod tests {
         window.click(CONFIRM.0, CONFIRM.1);
         assert_eq!((window.app.purchase.task_count(), window.app.purchase.in_cart()), (2, 0));
         window.wait(|app| app.purchase.newest_error().contains("不在线"));
-        window.click(900.0, 466.0);
+        window.click(900.0, 290.0);
         window.shot("purchase-failed");
 
         let mut window = with_purchase(light, size);
@@ -1999,7 +1998,7 @@ mod tests {
         window.app.accounts.open_profile().use_all();
         window.settle();
         // 「设置个人资料」里点一张头像,也是从资料库拿掉
-        window.click(269.0, 452.0);
+        window.click(269.0, 425.0);
         assert_eq!(window.app.accounts.open_profile().stock()[1], 3);
         window.app.core.make_avatars(2, Default::default());
         window.wait(|app| app.core.store().profile_library().unwrap().avatars.len() == 5);
@@ -2022,7 +2021,7 @@ mod tests {
         window.click(1220.0, 40.0);
         window.shot("library-make-names");
         // 默认 50 个
-        window.click(858.0, 474.0);
+        window.click(858.0, 452.0);
         window.shot("library-made-names");
         assert_eq!(window.app.core.store().profile_library().unwrap().names.len(), 54);
         window.app.accounts.open_profile().show_field(1);

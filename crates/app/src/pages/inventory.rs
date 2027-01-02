@@ -163,13 +163,11 @@ impl InventoryPage {
         ui.column().fill().p(24).gap(14).children(|ui| {
             self.header(ui, cx, &online);
             if online.is_empty() {
-                let text = "先到「账户管理」登录账号，再回来看它的库存。";
-                nobody_online(ui, cx, IconName::Package, text);
+                nobody_online(ui, cx, IconName::Package);
                 return;
             }
             if self.selected.is_empty() {
-                let text = "在右上角选一个账号，选好后才会连接 CS2 GC 读取它的库存。";
-                ui.empty("还没选账号").icon(IconName::Package).description(text).children(|_| {});
+                ui.empty("还没选账号").icon(IconName::Package).children(|_| {});
                 return;
             }
             if !self.error.is_empty() {
@@ -179,7 +177,7 @@ impl InventoryPage {
             if self.loaded.is_none() {
                 ui.row().gap(10).py(40).items_center().children(|ui| {
                     ui.spinner();
-                    ui.text("正在连接 CS2 GC 并读取库存，一般要几秒…").muted();
+                    ui.text("正在读取库存…").muted();
                 });
                 return;
             }
@@ -384,7 +382,8 @@ impl InventoryPage {
             ui.description_list().children(|list| {
                 for (label, value) in [("类型", &about.kind), ("收藏品", &about.collection), ("外观", &about.exterior)]
                 {
-                    if !value.is_empty() {
+                    // 有磨损时外观上面已经写了
+                    if !value.is_empty() && (label != "外观" || item.wear.is_none()) {
                         list.item(label).text(value);
                     }
                 }
@@ -395,7 +394,7 @@ impl InventoryPage {
                 list.item("Asset ID").text(item.asset_id);
             });
             if cell.len() > 1 {
-                ui.text(format_args!("这一堆共 {} 件，点一件看它的详情", cell.len())).text_sm().muted();
+                ui.text(format_args!("共 {} 件", cell.len())).text_sm().muted();
                 ui.scroll().w_fill().max_h(150).gap(2).children(|ui| {
                     for (index, place) in cell.iter().enumerate() {
                         let entry = &loaded.items[*place];

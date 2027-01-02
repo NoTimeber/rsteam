@@ -286,6 +286,8 @@ pub struct AccountTable {
     pub picked: BTreeSet<String>,
     /// 隐藏的列;第一次画时从设置里读
     hidden: Option<BTreeSet<String>>,
+    /// 因为窗口窄没显示的列,写在「显示的列」按钮的提示里
+    dropped: Vec<&'static str>,
     range: (String, String),
 }
 
@@ -335,11 +337,10 @@ impl AccountTable {
         self.toolbar(ui, cx, act);
         self.chips(ui, cx);
         let dropped = self.table(ui, cx, act);
+        self.dropped = dropped;
         let (shown, total) = (self.visible(cx).len(), cx.data.rows.len());
-        let mut text = format!("显示 {shown} 个，共 {total} 个账户");
-        if !dropped.is_empty() {
-            text.push_str(&format!("。窗口较窄，暂时没显示：{}", dropped.join("、")));
-        }
+        // 没筛选时总数上面已经有了;空着也要留一行给运行日志的按钮
+        let text = if shown < total { format!("{shown} / {total} 个账户") } else { String::new() };
         footer(ui, &text);
     }
 
@@ -382,11 +383,10 @@ impl AccountTable {
 
     fn seq_pick(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>) {
         self.select_all(ui, cx);
-        ui.text("按序号勾选").muted().tooltip("输入序号区间，勾选对应账户（只填一边就是单个）");
         let mut go = ui.text_input(&mut self.range.0).placeholder("00").small().w(48).submitted();
         ui.text("–").muted();
         go |= ui.text_input(&mut self.range.1).placeholder("00").small().w(48).submitted();
-        go |= ui.button("勾选").small().outline().clicked();
+        go |= ui.button("按序号勾选").small().outline().tooltip("只填一边就是单个").clicked();
         if !go {
             return;
         }
@@ -466,8 +466,12 @@ impl AccountTable {
     }
 
     fn column_form(&mut self, ui: &mut Ui<'_>, cx: &Cx<'_>) {
+        let tip = match &self.dropped[..] {
+            [] => "显示的列".to_owned(),
+            dropped => format!("显示的列（窗口窄，没显示：{}）", dropped.join("、")),
+        };
         let button = ui.button("显示的列").icon(IconName::Table).icon_only().small().ghost();
-        let button = button.tooltip("设置显示哪些列").response();
+        let button = button.tooltip(tip).response();
         let Some(hidden) = &mut self.hidden else { return };
         let mut changed = false;
         ui.popover(&button).align(Align::End).w(180).children(|ui| {
@@ -498,7 +502,6 @@ impl AccountTable {
         }
         let filters = &mut self.filters;
         ui.flow().w_fill().gap(6).items_center().children(|ui| {
-            ui.text("当前筛选").text_sm().muted();
             let chip = |ui: &mut Ui<'_>, text: String| ui.badge(text).warning().closable().closed();
             if filters.group != ALL {
                 let name = if filters.group.is_empty() { "未分组" } else { cx.group_name(&filters.group) };
@@ -655,11 +658,7 @@ fn stats(ui: &mut Ui<'_>, cx: &Cx<'_>) {
             });
         };
         let ungrouped = count(&|row| row.group_id.is_empty());
-        let note = if cx.data.groups.is_empty() {
-            "你的账户池总计".to_owned()
-        } else {
-            format!("未分组 {ungrouped} 个")
-        };
+        let note = if cx.data.groups.is_empty() { String::new() } else { format!("未分组 {ungrouped} 个") };
         card(IconName::Users, "账户", &rows.len().to_string(), &note, theme.accent);
         let note = format!("GC 已连接 {connected} 个");
         card(IconName::Wifi, "在线", &online.to_string(), &note, theme.success);
@@ -671,10 +670,7 @@ fn stats(ui: &mut Ui<'_>, cx: &Cx<'_>) {
         };
         card(IconName::ShieldCheck, "Steam Guard", &guarded.to_string(), &note, color);
         let total = wallets.first().map_or("—".to_owned(), |total| format!("≈ {total}"));
-        let mut note = "所有账户合计".to_owned();
-        if wallets.len() > 1 {
-            note.push_str(&format!(" · 另有 {}", wallets[1..].join(" · ")));
-        }
+        let note = if wallets.len() > 1 { format!("另有 {}", wallets[1..].join(" · ")) } else { String::new() };
         card(IconName::Wallet, "钱包余额", &total, &note, theme.muted_foreground);
     });
 }

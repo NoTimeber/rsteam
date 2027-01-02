@@ -227,7 +227,7 @@ fn guard(ui: &mut Ui<'_>, row: &Row, act: &mut Option<Act>) {
 fn logs(ui: &mut Ui<'_>, cx: &Cx<'_>, name: &str) {
     let lines: Vec<_> = cx.log.about(name).collect();
     if lines.is_empty() {
-        ui.empty("还没有日志").icon(IconName::Clock).description("账号登录后这里会显示。").children(|_| {});
+        ui.empty("还没有日志").icon(IconName::Clock).children(|_| {});
         return;
     }
     let today = Local::now().date_naive();

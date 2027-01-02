@@ -274,6 +274,7 @@ impl WalletPage {
             self.accounts = merge(&self.accounts, &fresh);
         }
         let parsed = parse(&self.accounts, &self.codes);
+        let (paired, wrong) = (parsed.pairs.len(), parsed.issues.len());
         ui.scroll().fill().px(24).pt(24).pb(LOG_ROOM).gap(14).children(|ui| {
             self.head(ui, cx, parsed);
             if !self.problem.is_empty() && ui.alert(&self.problem).title("没有开始兑换").danger().closable().closed()
@@ -285,11 +286,11 @@ impl WalletPage {
                 let half = (ui.window_size().0 + self.gained - SIDEBAR - 2.0 * 24.0 - 16.0) / 2.0;
                 ui.row().w_fill().gap(16).items_start().children(|ui| {
                     ui.column().w(half).children(|ui| self.account_box(ui));
-                    ui.column().w(half).children(|ui| self.code_box(ui));
+                    ui.column().w(half).children(|ui| self.code_box(ui, paired, wrong));
                 });
             } else {
                 self.account_box(ui);
-                self.code_box(ui);
+                self.code_box(ui, paired, wrong);
             }
             self.results(ui, cx);
         });
@@ -297,7 +298,7 @@ impl WalletPage {
 
     fn head(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>, parsed: Parsed) {
         let running = self.running();
-        let [good, bad, _] = self.tally();
+        let [_, bad, _] = self.tally();
         let mut go = false;
         ui.row().w_fill().gap(8).items_center().children(|ui| {
             ui.title("充值码兑换");
@@ -313,24 +314,6 @@ impl WalletPage {
             }
             if ui.button("开始兑换").primary().loading(running).clicked() && !running {
                 go = true;
-            }
-        });
-        let wrong = match parsed.issues.len() {
-            0 => String::new(),
-            count => format!("（错位 {count}）"),
-        };
-        let counts = [
-            ("账户", parsed.accounts.to_string()),
-            ("充值码", parsed.codes.to_string()),
-            ("配对", format!("{}{wrong}", parsed.pairs.len())),
-            ("成功", good.to_string()),
-            ("失败", bad.to_string()),
-            ("待核实", self.holds.len().to_string()),
-        ];
-        // 窄窗口放不下就换行
-        ui.flow().w_fill().gap(16).children(|ui| {
-            for (label, count) in counts {
-                ui.text(format_args!("{label}：{count}")).text_sm().muted();
             }
         });
         if go {
@@ -349,45 +332,53 @@ impl WalletPage {
                     ui.show_file_dialog(MAFILES, dialog.filter("maFile", &["maFile", "json"]));
                 }
             });
-            let hint = "每行一个，格式：账号----密码；不填密码时用已登录的账号或保存的登录";
-            ui.text(hint).text_sm().muted().truncate().tooltip(hint);
             let input = ui.text_input(&mut self.accounts).multiline(10).max_rows(10).no_wrap().mono().w_fill();
-            input.placeholder("account1----password1").disabled(running);
+            input.placeholder("账号----密码，一行一个；登录过的不用写密码").disabled(running);
         });
     }
 
-    fn code_box(&mut self, ui: &mut Ui<'_>) {
+    fn code_box(&mut self, ui: &mut Ui<'_>, paired: usize, wrong: usize) {
         let running = self.running();
         ui.card().p(16).gap(10).children(|ui| {
             ui.row().w_fill().h(28).items_center().children(|ui| {
                 ui.heading("充值码");
                 ui.spacer();
-                ui.text("与左侧账户按行 1:1 对应").text_sm().muted();
+                // 按行号一一对应,对上几行、错了几行写在这
+                if paired > 0 {
+                    ui.text(format_args!("配对 {paired}")).text_sm().muted();
+                }
+                if wrong > 0 {
+                    let color = ui.theme().danger;
+                    ui.text(format_args!("错位 {wrong}")).text_sm().text_color(color);
+                }
             });
-            ui.text("每行一个充值码").text_sm().muted();
             let input = ui.text_input(&mut self.codes).multiline(10).max_rows(10).no_wrap().mono().w_fill();
-            input.placeholder("XXXXX-XXXXX-XXXXX").disabled(running);
+            input.placeholder("一行一个，和账户逐行对应").disabled(running);
         });
     }
 
     fn results(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
+        if self.lines.is_empty() && self.holds.is_empty() {
+            return;
+        }
         ui.card().p(16).gap(10).children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.heading("兑换结果");
                 ui.spacer();
-                let done = self.tally().iter().sum::<usize>();
-                let progress = match (self.lines.len(), self.running()) {
-                    (0, _) => "未开始".to_owned(),
-                    (all, true) => format!("{done} / {all}"),
-                    (all, false) => format!("完成 {done} / {all}"),
-                };
+                let [good, bad, unsure] = self.tally();
+                let mut progress = String::new();
+                if !self.lines.is_empty() {
+                    progress = format!("{} / {}", good + bad + unsure, self.lines.len());
+                }
+                for (label, count) in [("成功", good), ("失败", bad), ("待核实", unsure)] {
+                    if count > 0 {
+                        progress.push_str(&format!(" · {label} {count}"));
+                    }
+                }
                 ui.text(progress).text_sm().muted();
             });
             self.hold_list(ui, cx);
             if self.lines.is_empty() {
-                ui.row().w_fill().py(20).justify_center().children(|ui| {
-                    ui.text("填写账户与充值码后点击「开始兑换」").text_sm().muted();
-                });
                 return;
             }
             let columns = [

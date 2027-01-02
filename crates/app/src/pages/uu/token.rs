@@ -59,9 +59,6 @@ impl TokenForm {
         }
         ui.dialog(DIALOG).title("获取 UU Token").children(|ui| {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.text("拿到 Token 后，按它在悠悠绑定的 SteamID 自动找「账户管理」里的账号。发哪个游戏由账号那行的开关决定。")
-                    .text_sm()
-                    .muted();
                 if !self.error.is_empty() {
                     ui.alert(&self.error).danger();
                 }

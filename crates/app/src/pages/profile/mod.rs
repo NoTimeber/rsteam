@@ -382,7 +382,7 @@ impl ProfilePage {
     fn fill_view(&mut self, ui: &mut Ui<'_>, cx: &mut Cx<'_>) {
         let count = self.names.len();
         ui.row().w_fill().gap(8).items_center().children(|ui| {
-            ui.text(format_args!("给选中的 {count} 个账号改资料，没勾的项目保持原样。")).muted().truncate();
+            ui.text(format_args!("{count} 个账号")).muted().truncate();
             ui.spacer();
             if !self.restorable.is_empty() {
                 let label = format!("还原上次修改（{}）", self.restorable.len());
@@ -457,13 +457,13 @@ impl ProfilePage {
                             ui.text(error).text_color(danger).truncate();
                         }
                         (Some(path), _) => drop(ui.text(file_name(path)).muted().truncate()),
-                        _ => drop(ui.text("JPG、PNG 或 WebP，不是正方形的会居中裁剪").muted().truncate()),
+                        _ => {}
                     }
                 });
             }
             SUMMARY => {
                 let input = ui.text_input(&mut same.summary).multiline(3).max_rows(8).w_fill();
-                input.placeholder("所有账号用同一段简介；留空会清掉原来的简介");
+                input.placeholder("留空会清掉原来的简介");
             }
             _ => {
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
